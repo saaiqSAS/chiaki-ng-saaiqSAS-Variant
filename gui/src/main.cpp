@@ -99,7 +99,7 @@ int real_main(int argc, char *argv[])
 	QGuiApplication::setOrganizationName("Chiaki");
 	QGuiApplication::setApplicationName("Chiaki");
 	QGuiApplication::setApplicationVersion(CHIAKI_VERSION);
-	QGuiApplication::setApplicationDisplayName("chiaki-ng saaiqSAS Varient");
+	QGuiApplication::setApplicationDisplayName("chiaki-ng saaiqSAS Variant");
 	// Configure portable settings before any Qt application internals can create
 	// QSettings. Resolve the executable path independently of the launch working dir.
 	const QString executable_dir = ExecutableDirectory(argc, argv);
@@ -255,7 +255,7 @@ int real_main(int argc, char *argv[])
 		settings.SetCurrentProfile(parser.value(profile_option));
 	Settings alt_settings(parser.isSet(profile_option) ? "" : settings.GetCurrentProfile());
 	if(!settings.GetCurrentProfile().isEmpty())
-		QGuiApplication::setApplicationDisplayName(QString("chiaki-ng saaiqSAS Varient:%1").arg(settings.GetCurrentProfile()));
+		QGuiApplication::setApplicationDisplayName(QString("chiaki-ng saaiqSAS Variant:%1").arg(settings.GetCurrentProfile()));
 	bool use_alt_settings = false;
 	if(!parser.isSet(profile_option))
 		use_alt_settings = true;

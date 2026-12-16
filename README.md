@@ -1,4 +1,4 @@
-# chiaki-ng saaiqSAS Varient
+# chiaki-ng saaiqSAS Variant
 
 A modified [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng) client for PlayStation Remote Play. This variant adds LAN browser streaming and shared controls, along with a refreshed desktop interface and portable Windows support.
 
@@ -15,7 +15,7 @@ A modified [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng) client for PlaySt
 
 ### Desktop improvements
 
-- A refreshed home screen with a compact toolbar and **saaiqSAS Varient** wordmark.
+- A refreshed home screen with a compact toolbar and **saaiqSAS Variant** wordmark.
 - Updated console cards and a scrollable console list.
 - Quick profile switching from the home screen.
 - Improved LAN address display and a copy-link button.

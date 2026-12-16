@@ -219,7 +219,7 @@ Pane {
                 id: brandWordmark
                 Layout.alignment: Qt.AlignVCenter
                 spacing: 5
-                Accessible.name: "saaiqSAS Varient"
+                Accessible.name: "saaiqSAS Variant"
                 Label {
                     text: "saaiqSAS"
                     font.pixelSize: toolBar.width < 510 ? 16 : 21
@@ -235,7 +235,7 @@ Pane {
                     Label {
                         id: variantLabel
                         anchors.centerIn: parent
-                        text: "Varient"
+                        text: "Variant"
                         font.pixelSize: toolBar.width < 510 ? 10 : 12
                         font.bold: true
                         color: "#e2c6f7"
@@ -795,7 +795,7 @@ Pane {
                     ColumnLayout {
                         spacing: 0
                         Label {
-                            text: "saaiqSAS Varient"
+                            text: "saaiqSAS Variant"
                             font.bold: true
                             font.pixelSize: 12
                             color: "white"
