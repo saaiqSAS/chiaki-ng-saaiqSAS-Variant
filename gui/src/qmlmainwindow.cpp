@@ -2881,9 +2881,9 @@ void QmlMainWindow::setSettings(Settings *new_settings)
     QString profile = settings->GetCurrentProfile();
     qCCritical(chiakiGui) << "Current Profile: " << profile;
     if(profile.isEmpty())
-        QGuiApplication::setApplicationDisplayName("chiaki-ng");
+        QGuiApplication::setApplicationDisplayName("chiaki-ng saaiqSAS Varient");
     else
-        QGuiApplication::setApplicationDisplayName(QString("chiaki-ng:%1").arg(profile));
+        QGuiApplication::setApplicationDisplayName(QString("chiaki-ng saaiqSAS Varient:%1").arg(profile));
     this->setTitle(QGuiApplication::applicationDisplayName());
 }
 
@@ -3019,6 +3019,12 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
 
     if (!frame.frame)
         return;
+
+    // Decoder deliveries can arrive after the session has been closed.
+    if (!stream_session_active.loadAcquire() && !startup_warmup_frame_active) {
+        av_frame_free(&frame.frame);
+        return;
+    }
 
     if (bypass_frame_queue) {
         {
@@ -4183,6 +4189,8 @@ void QmlMainWindow::clearSnapshotFrame()
 
 bool QmlMainWindow::enqueueKeptFrame(double queue_pts_origin_hint, bool deinterlace_enabled, double &used_origin)
 {
+    if (!stream_session_active.loadAcquire())
+        return false;
     AVFrame *clone = nullptr;
     double pts = 0.0;
     float duration = 0.0f;
@@ -4434,6 +4442,8 @@ bool QmlMainWindow::applyResetSeedFrame(quint64 generation)
 
 bool QmlMainWindow::applyKeptFrameSnapshot()
 {
+    if (!stream_session_active.loadAcquire())
+        return false;
     AVFrame *clone = nullptr;
     double pts = 0.0;
     float duration = 0.0f;
@@ -5253,6 +5263,8 @@ renderer_backend_ready:
         }
         if(!session)
         {
+            if (keep_video)
+                setKeepVideo(false);
             {
                 QMutexLocker locker(&render_schedule_mutex);
                 render_scheduled = false;

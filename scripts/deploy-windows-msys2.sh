@@ -123,6 +123,9 @@ shopt -u nullglob
 
 windeployqt6.exe --no-translations --qmldir="$qml_dir" "$output_dir/$(basename "$exe_path")"
 
+# Mark staged builds as portable so settings, pairings, logs and the share URL live beside the app.
+touch "$output_dir/portable.txt"
+
 # Remove system-provided DLLs that Windows already supplies and
 # should not be bundled with the MSYS2 build (e.g. D3D compiler). Use
 # case-insensitive globbing to catch variants like `D3Dcompiler_47`.

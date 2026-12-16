@@ -11,6 +11,7 @@
 #include <QThread>
 #include <QJSValue>
 #include <QSet>
+#include <QJsonObject>
 #include <QUrl>
 #include <QFutureWatcher>
 #include <QFuture>
@@ -79,6 +80,7 @@ class QmlBackend : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QmlMainWindow* window READ qmlWindow CONSTANT)
+    Q_PROPERTY(QString lanShareUrl READ lanShareUrl CONSTANT)
     Q_PROPERTY(QmlSettings* settings READ qmlSettings CONSTANT)
     Q_PROPERTY(StreamSession* session READ qmlSession NOTIFY sessionChanged)
     Q_PROPERTY(QList<QmlController*> controllers READ qmlControllers NOTIFY controllersChanged)
@@ -115,6 +117,7 @@ public:
     ~QmlBackend();
 
     QmlMainWindow *qmlWindow() const;
+    QString lanShareUrl() const;
     QmlSettings *qmlSettings() const;
     StreamSession *qmlSession() const;
     QList<QmlController*> qmlControllers() const;
@@ -188,6 +191,7 @@ public:
     Q_INVOKABLE void unhideHost(const QString &mac_string);
     Q_INVOKABLE bool registerHost(const QString &host, const QString &psn_id, const QString &pin, const QString &cpin, bool broadcast, int target, const QJSValue &callback);
     Q_INVOKABLE void connectToHost(int index, QString nickname = QString());
+    Q_INVOKABLE void copyLanShareUrl();
     Q_INVOKABLE void stopSession(bool sleep);
     Q_INVOKABLE void sessionGoHome();
     Q_INVOKABLE void enterPin(const QString &pin);
@@ -269,6 +273,11 @@ private:
     };
 
     DisplayServer displayServerAt(int index) const;
+#if CHIAKI_ENABLE_LAN_SHARE
+    QString lanHostId(const DisplayServer &server) const;
+    void sendLanAppState();
+    void handleLanAppCommand(int ws, const QJsonObject &command);
+#endif
     bool sendWakeup(const DisplayServer &server);
     bool sendWakeup(const QString &host, const QByteArray &regist_key, bool ps5);
     void updateControllers();

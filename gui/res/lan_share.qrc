@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/lan_share">
+        <file alias="viewer.html">lan_share/viewer.html</file>
+    </qresource>
+</RCC>

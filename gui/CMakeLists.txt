@@ -8,6 +8,9 @@ if(APPLE)
 endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Concurrent Svg Qml Quick Widgets)
+if(CHIAKI_ENABLE_LAN_SHARE)
+	find_package(Qt6 REQUIRED COMPONENTS Network)
+endif()
 if(Qt6_VERSION VERSION_GREATER_EQUAL "6.10.0")
 	find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
 endif()
@@ -55,6 +58,14 @@ set(SOURCE_FILES
 	include/systemdinhibit.h
 	src/systemdinhibit.cpp
 	)
+
+if(CHIAKI_ENABLE_LAN_SHARE)
+	list(APPEND SOURCE_FILES
+		include/lanshareserver.h
+		src/lanshareserver.cpp
+		res/lan_share.qrc
+	)
+endif()
 set(RESOURCE_FILES "")
 
 if(APPLE)
@@ -105,6 +116,10 @@ if(CHIAKI_ENABLE_CLI)
 endif()
 
 target_link_libraries(chiaki Qt::Core Qt::Gui Qt::GuiPrivate Qt::Concurrent Qt::Svg Qt::Qml Qt::Quick Qt::Widgets)
+if(CHIAKI_ENABLE_LAN_SHARE)
+	target_link_libraries(chiaki Qt::Network LibDataChannel::LibDataChannelStatic)
+	target_compile_definitions(chiaki PRIVATE CHIAKI_ENABLE_LAN_SHARE)
+endif()
 if (${Qt6DBus_FOUND} AND NOT WIN32)
 	target_link_libraries(chiaki Qt::DBus)
 if (NOT APPLE)

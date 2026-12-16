@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 
 #include <streamsession.h>
+#include <portablemode.h>
 #include <settings.h>
 #include <controllermanager.h>
+#if CHIAKI_ENABLE_LAN_SHARE
+#include <lanshareserver.h>
+#endif
 
 #include <chiaki/base64.h>
 #include <chiaki/streamconnection.h>
@@ -12,6 +16,9 @@
 #include "../../lib/src/utils.h"
 
 #include <QKeyEvent>
+#include <QFile>
+#include <QSaveFile>
+#include <QDir>
 #include <QMutexLocker>
 #include <QtMath>
 #include <atomic>
@@ -405,6 +412,22 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	memset(led_color, 0, sizeof(led_color));
 	packet_loss_max = connect_info.packet_loss_max;
 	ChiakiErrorCode err;
+	// Choose the wire codec before opening the decoder so both agree.
+	ChiakiCodec video_codec = chiaki_target_is_ps5(connect_info.target) ? connect_info.video_profile.codec : CHIAKI_CODEC_H264;
+#if CHIAKI_LIB_ENABLE_PI_DECODER
+	if(connect_info.decoder == Decoder::Pi && video_codec != CHIAKI_CODEC_H264)
+	{
+		CHIAKI_LOGW(GetChiakiLog(), "A codec other than H264 was requested for Pi Decoder. Falling back to it.");
+		video_codec = CHIAKI_CODEC_H264;
+	}
+#endif
+#if CHIAKI_ENABLE_LAN_SHARE
+	if(LanShareServer::Instance() && video_codec != CHIAKI_CODEC_H264)
+	{
+		CHIAKI_LOGI(GetChiakiLog(), "Using H264 for browser-compatible LAN sharing");
+		video_codec = CHIAKI_CODEC_H264;
+	}
+#endif
 #if CHIAKI_LIB_ENABLE_PI_DECODER
 	if(connect_info.decoder == Decoder::Pi)
 	{
@@ -420,7 +443,7 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 		chiaki_log_sniffer_init(&sniffer, CHIAKI_LOG_ALL, GetChiakiLog());
 		err = chiaki_ffmpeg_decoder_init(ffmpeg_decoder,
 				chiaki_log_sniffer_get_log(&sniffer),
-				chiaki_target_is_ps5(connect_info.target) ? connect_info.video_profile.codec : CHIAKI_CODEC_H264,
+				video_codec,
 				connect_info.video_profile.max_fps,
 				connect_info.hw_decoder.isEmpty() ? NULL : connect_info.hw_decoder.toUtf8().constData(),
 				connect_info.hw_device_ctx, FfmpegFrameCb, this);
@@ -470,6 +493,7 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	chiaki_connect_info.ps5 = chiaki_target_is_ps5(connect_info.target);
 	chiaki_connect_info.host = host_str.constData();
 	chiaki_connect_info.video_profile = connect_info.video_profile;
+	chiaki_connect_info.video_profile.codec = video_codec;
 	chiaki_connect_info.video_profile_auto_downgrade = true;
 	chiaki_connect_info.enable_keyboard = false;
 	chiaki_connect_info.enable_idr_on_fec_failure = connect_info.enable_idr_on_fec_failure;
@@ -483,12 +507,8 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	dpad_touch_shortcut3 = connect_info.dpad_touch_shortcut3;
 	dpad_touch_shortcut4 = connect_info.dpad_touch_shortcut4;
 	haptic_override = connect_info.haptic_override;
-#if CHIAKI_LIB_ENABLE_PI_DECODER
-	if(connect_info.decoder == Decoder::Pi && chiaki_connect_info.video_profile.codec != CHIAKI_CODEC_H264)
-	{
-		CHIAKI_LOGW(GetChiakiLog(), "A codec other than H264 was requested for Pi Decoder. Falling back to it.");
-		chiaki_connect_info.video_profile.codec = CHIAKI_CODEC_H264;
-	}
+#if CHIAKI_ENABLE_LAN_SHARE
+	lan_share_codec = chiaki_connect_info.video_profile.codec;
 #endif
 	if(connect_info.duid.isEmpty())
 	{
@@ -514,6 +534,9 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 
 	chiaki_controller_state_set_idle(&keyboard_state);
 	chiaki_controller_state_set_idle(&touch_state);
+#if CHIAKI_ENABLE_LAN_SHARE
+	chiaki_controller_state_set_idle(&lan_share_controller_state);
+#endif
 	touch_tracker=QMap<int, uint8_t>();
 	mouse_touch_id=-1;
 	dpad_touch_id =-1;
@@ -582,7 +605,11 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	else
 	{
 #endif
+#if CHIAKI_ENABLE_LAN_SHARE
+		chiaki_session_set_video_sample_cb(&session, LanShareVideoSampleCallback, this);
+#else
 		chiaki_session_set_video_sample_cb(&session, chiaki_ffmpeg_decoder_video_sample_cb, ffmpeg_decoder);
+#endif
 #if CHIAKI_LIB_ENABLE_PI_DECODER
 	}
 #endif
@@ -743,6 +770,13 @@ StreamSession::~StreamSession()
 		chiaki_session_stop(&session);
 		chiaki_session_join(&session);
 	}
+#if CHIAKI_ENABLE_LAN_SHARE
+	if(lan_share_server)
+	{
+		lan_share_server->disconnect(this);
+		lan_share_server = nullptr;
+	}
+#endif
 	chiaki_session_fini(&session);
 	chiaki_opus_decoder_fini(&opus_decoder);
 	chiaki_opus_encoder_fini(&opus_encoder);
@@ -822,6 +856,25 @@ void StreamSession::Start()
 {
 	if(!connect_timer.isValid())
 		connect_timer.start();
+#if CHIAKI_ENABLE_LAN_SHARE
+	if(!lan_share_server)
+	{
+		lan_share_server = LanShareServer::Instance();
+		if(lan_share_server)
+		{
+			connect(lan_share_server, &LanShareServer::ControllerInput, this,
+		        [this](quint32 buttons, int leftX, int leftY, int rightX, int rightY, int l2, int r2) {
+			        SetLanShareControllerState(buttons, leftX, leftY, rightX, rightY, l2, r2);
+		        }, Qt::QueuedConnection);
+			connect(lan_share_server, &LanShareServer::VideoKeyframeRequested, this, [this] {
+				if(connected && session_started)
+					chiaki_session_request_idr(&session);
+			}, Qt::QueuedConnection);
+		}
+	}
+	if(lan_share_server)
+		emit LanShareUrlChanged();
+#endif
 	ChiakiErrorCode err = chiaki_session_start(&session);
 	if(err != CHIAKI_ERR_SUCCESS)
 	{
@@ -832,8 +885,24 @@ void StreamSession::Start()
 
 void StreamSession::Stop()
 {
+#if CHIAKI_ENABLE_LAN_SHARE
+	if(lan_share_server)
+	{
+		lan_share_server->SetSessionActive(false);
+		emit LanShareUrlChanged();
+	}
+#endif
 	mic_active.storeRelaxed(false);
 	chiaki_session_stop(&session);
+}
+
+QString StreamSession::LanShareUrl() const
+{
+#if CHIAKI_ENABLE_LAN_SHARE
+	return lan_share_server ? lan_share_server->Url() : QString();
+#else
+	return QString();
+#endif
 }
 
 void StreamSession::GoToBed()
@@ -1285,6 +1354,9 @@ void StreamSession::DpadSendFeedbackState()
 #endif
 	chiaki_controller_state_or(&state, &state, &keyboard_state);
 	chiaki_controller_state_or(&state, &state, &touch_state);
+#if CHIAKI_ENABLE_LAN_SHARE
+	chiaki_controller_state_or(&state, &state, &lan_share_controller_state);
+#endif
 
 	if(input_block)
 	{
@@ -1341,6 +1413,9 @@ void StreamSession::SendFeedbackState()
 #endif
 	chiaki_controller_state_or(&state, &state, &keyboard_state);
 	chiaki_controller_state_or(&state, &state, &touch_state);
+#if CHIAKI_ENABLE_LAN_SHARE
+	chiaki_controller_state_or(&state, &state, &lan_share_controller_state);
+#endif
 
 	if(input_block)
 	{
@@ -1375,6 +1450,33 @@ void StreamSession::SendFeedbackState()
 	chiaki_controller_state_or(&state, &state, &dpad_touch_state);
 	chiaki_session_set_controller_state(&session, &state);
 }
+
+#if CHIAKI_ENABLE_LAN_SHARE
+bool StreamSession::LanShareVideoSampleCallback(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user)
+{
+	auto *stream = static_cast<StreamSession *>(user);
+	if(stream->lan_share_server)
+		stream->lan_share_server->PublishVideoSample(buf, buf_size);
+#if CHIAKI_LIB_ENABLE_PI_DECODER
+	if(stream->pi_decoder)
+		return chiaki_pi_decoder_video_sample_cb(buf, buf_size, stream->pi_decoder);
+#endif
+	return chiaki_ffmpeg_decoder_video_sample_cb(buf, buf_size, frames_lost, frame_recovered, stream->ffmpeg_decoder);
+}
+
+void StreamSession::SetLanShareControllerState(quint32 buttons, int left_x, int left_y, int right_x, int right_y, int l2, int r2)
+{
+	chiaki_controller_state_set_idle(&lan_share_controller_state);
+	lan_share_controller_state.buttons = buttons;
+	lan_share_controller_state.left_x = static_cast<int16_t>(left_x);
+	lan_share_controller_state.left_y = static_cast<int16_t>(left_y);
+	lan_share_controller_state.right_x = static_cast<int16_t>(right_x);
+	lan_share_controller_state.right_y = static_cast<int16_t>(right_y);
+	lan_share_controller_state.l2_state = static_cast<uint8_t>(l2);
+	lan_share_controller_state.r2_state = static_cast<uint8_t>(r2);
+	SendFeedbackState();
+}
+#endif
 
 void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 {
@@ -2387,6 +2489,10 @@ void StreamSession::Event(ChiakiEvent *event)
 		case CHIAKI_EVENT_CONNECTED:
 			connect_timer.invalidate();
 			connected = true;
+#if CHIAKI_ENABLE_LAN_SHARE
+			if(lan_share_server)
+				lan_share_server->SetSessionActive(true, lan_share_codec);
+#endif
 			emit ConnectedChanged();
 			break;
 		case CHIAKI_EVENT_QUIT:
@@ -2396,6 +2502,10 @@ void StreamSession::Event(ChiakiEvent *event)
 				return;
 			}
 			connected = false;
+#if CHIAKI_ENABLE_LAN_SHARE
+			if(lan_share_server)
+				lan_share_server->SetSessionActive(false, lan_share_codec);
+#endif
 			emit ConnectedChanged();
 			emit SessionQuit(event->quit.reason, event->quit.reason_str ? QString::fromUtf8(event->quit.reason_str) : QString());
 			break;

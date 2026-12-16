@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 
 #include <sessionlog.h>
+#include <portablemode.h>
 #include <chiaki/log.h>
 
 #include <QStandardPaths>
@@ -190,7 +191,9 @@ static QString SanitizeLogMessage(const QString &msg)
 
 QString GetLogBaseDir()
 {
-	auto base_dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+	auto base_dir = ChiakiPortableMode()
+		? QDir(ChiakiPortableDataDir()).filePath("log")
+		: QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
 	if(base_dir.isEmpty())
 		return QString();
 

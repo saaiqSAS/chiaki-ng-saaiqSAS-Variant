@@ -431,5 +431,23 @@ Window {
                 }
             }
         }
+
+        TextField {
+            anchors {
+                right: parent.right
+                top: parent.top
+                rightMargin: 30
+                topMargin: 18
+            }
+            width: Math.min(parent.width * 0.6, 460)
+            visible: Chiaki.session && Chiaki.session.lanShareUrl.length > 0
+            text: visible ? Chiaki.session.lanShareUrl : ""
+            readOnly: true
+            selectByMouse: true
+            activeFocusOnTab: false
+            font.pixelSize: 13
+            ToolTip.visible: hovered
+            ToolTip.text: qsTr("Select and copy this LAN sharing link")
+        }
     }
 }

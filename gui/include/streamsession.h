@@ -50,6 +50,9 @@
 
 class QKeyEvent;
 class Settings;
+#if CHIAKI_ENABLE_LAN_SHARE
+class LanShareServer;
+#endif
 
 class ChiakiException: public Exception
 {
@@ -159,6 +162,7 @@ class StreamSession : public QObject
 	Q_PROPERTY(bool muted READ GetMuted WRITE SetMuted NOTIFY MutedChanged)
 	Q_PROPERTY(bool cantDisplay READ GetCantDisplay NOTIFY CantDisplayChanged)
 	Q_PROPERTY(int framesLost READ GetFramesLost NOTIFY FramesLostChanged)
+	Q_PROPERTY(QString lanShareUrl READ LanShareUrl NOTIFY LanShareUrlChanged)
 
 	private:
 		SessionLog log;
@@ -221,6 +225,12 @@ class StreamSession : public QObject
 		float PS_TOUCHPAD_MAX_X, PS_TOUCHPAD_MAX_Y;
 		ChiakiControllerState keyboard_state;
 		ChiakiControllerState touch_state;
+#if CHIAKI_ENABLE_LAN_SHARE
+		ChiakiControllerState lan_share_controller_state;
+		ChiakiCodec lan_share_codec = CHIAKI_CODEC_H264;
+		LanShareServer *lan_share_server = nullptr;
+		static bool LanShareVideoSampleCallback(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user);
+#endif
 		QMap<int, uint8_t> touch_tracker;
 		int8_t mouse_touch_id;
 		ChiakiControllerState dpad_touch_state;
@@ -352,6 +362,7 @@ class StreamSession : public QObject
 		double GetAveragePacketLoss()	{ return average_packet_loss; }
 		quint64 DecoderFlushGeneration() const { return decoder_flush_generation.loadRelaxed(); }
 		int GetFramesLost()		{ return frames_lost; }
+		QString LanShareUrl() const;
 		bool GetMuted()	{ return muted; }
 		void SetMuted(bool enable)	{ if (enable != muted) ToggleMute(); }
 		void SetAudioVolume(int volume) { audio_volume = volume; }
@@ -377,6 +388,9 @@ class StreamSession : public QObject
 		void QueueMicData(const uint8_t *micdata, size_t micdata_size);
 		void DrainMicRingBuffer();
 		void ReadMic(const QByteArray &micdata);
+#if CHIAKI_ENABLE_LAN_SHARE
+		void SetLanShareControllerState(quint32 buttons, int left_x, int left_y, int right_x, int right_y, int l2, int r2);
+#endif
 
 		void BlockInput(bool block) { input_block = block ? 1 : 2; SendFeedbackState(); }
 
@@ -388,6 +402,7 @@ class StreamSession : public QObject
 #endif
 		void DualSenseIntensityChanged(uint8_t intensity);
 		void SessionQuit(ChiakiQuitReason reason, const QString &reason_str);
+		void LanShareUrlChanged();
 		void LoginPINRequested(bool incorrect);
 		void DataHolepunchProgress(bool finished);
 		void AutoRegistSucceeded(const ChiakiRegisteredHost &host);

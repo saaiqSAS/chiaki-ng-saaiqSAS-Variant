@@ -12,7 +12,7 @@ Item {
     readonly property bool preferSeparateStreamSettingsWindows: Chiaki.window.runtimeRendererBackend === 1 && Chiaki.session
     property bool useSeparateStreamSettingsWindows: false
     Material.theme: Material.Dark
-    Material.accent: "#00a7ff"
+    Material.accent: "#9900CC"
 
     function controllerButton(name) {
         let type = "deck";
@@ -251,7 +251,8 @@ Item {
 
     Pane {
         anchors.fill: parent
-        visible: !Chiaki.window.hasVideo && !Chiaki.window.keepVideo
+        visible: !Chiaki.session || (!Chiaki.window.hasVideo && !Chiaki.window.keepVideo)
+        background: Rectangle { color: Material.background }
     }
 
     StackView {

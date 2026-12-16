@@ -2,6 +2,10 @@
 #include "qmlsettings.h"
 #include "qmlmainwindow.h"
 #include "streamsession.h"
+#if CHIAKI_ENABLE_LAN_SHARE
+#include "lanshareserver.h"
+#include <QJsonArray>
+#endif
 #include "controllermanager.h"
 #include "psnaccountid.h"
 #include "psntoken.h"
@@ -26,6 +30,7 @@
 #include <QMetaObject>
 #include <QtGlobal>
 #include <QGuiApplication>
+#include <QClipboard>
 #include <QPixmap>
 #include <QImageReader>
 #include <QProcessEnvironment>
@@ -289,6 +294,14 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     , window(window)
 {
     qt_msg_handler = qInstallMessageHandler(msg_handler);
+#if CHIAKI_ENABLE_LAN_SHARE
+    if(auto *lan = LanShareServer::Instance())
+    {
+        connect(lan, &LanShareServer::AppCommandRequested, this, &QmlBackend::handleLanAppCommand, Qt::QueuedConnection);
+        connect(this, &QmlBackend::hostsChanged, this, &QmlBackend::sendLanAppState);
+        connect(this, &QmlBackend::sessionChanged, this, [this](StreamSession *) { sendLanAppState(); });
+    }
+#endif
 
     const char *uri = "org.streetpea.chiaking";
     qmlRegisterSingletonInstance(uri, 1, 0, "Chiaki", this);
@@ -549,6 +562,23 @@ void QmlBackend::teardownSession()
 QmlMainWindow *QmlBackend::qmlWindow() const
 {
     return window;
+}
+
+QString QmlBackend::lanShareUrl() const
+{
+#if CHIAKI_ENABLE_LAN_SHARE
+    LanShareServer *server = LanShareServer::Instance();
+    return server ? server->Url() : QString();
+#else
+    return QString();
+#endif
+}
+
+void QmlBackend::copyLanShareUrl()
+{
+    const QString url = lanShareUrl();
+    if(!url.isEmpty() && QGuiApplication::clipboard())
+        QGuiApplication::clipboard()->setText(url);
 }
 
 QmlSettings *QmlBackend::qmlSettings() const
@@ -2671,3 +2701,88 @@ void PsnConnectionWorker::ConnectPsnConnection(StreamSession *session, const QSt
     ChiakiErrorCode result = session->ConnectPsnConnection(duid, ps5);
     emit resultReady(result);
 }
+
+#if CHIAKI_ENABLE_LAN_SHARE
+QString QmlBackend::lanHostId(const DisplayServer &server) const
+{
+    if(!server.valid || !server.registered)
+        return {};
+    if(!server.duid.isEmpty())
+        return QStringLiteral("psn:") + server.duid;
+    return QStringLiteral("mac:") + server.registered_host.GetServerMAC().ToString();
+}
+
+void QmlBackend::sendLanAppState()
+{
+    auto *lan = LanShareServer::Instance();
+    if(!lan)
+        return;
+    QJsonArray hosts;
+    const int count = discovery_manager.GetHosts().size() + settings->GetManualHosts().size() + psn_hosts.size();
+    for(int i = 0; i < count; ++i)
+    {
+        const auto server = displayServerAt(i);
+        const QString id = lanHostId(server);
+        if(id.isEmpty())
+            continue;
+        const QString name = server.discovered ? server.discovery_host.host_name :
+            (server.duid.isEmpty() ? server.registered_host.GetServerNickname() : server.psn_host.GetName());
+        const QString state = server.discovered ? QString::fromUtf8(chiaki_discovery_host_state_string(server.discovery_host.state)) : QStringLiteral("unknown");
+        hosts.append(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("name"), name},
+            {QStringLiteral("ps5"), server.IsPS5()}, {QStringLiteral("state"), state}});
+    }
+    lan->SendAppMessage(QJsonObject{{QStringLiteral("type"), QStringLiteral("app_state")},
+        {QStringLiteral("session"), session != nullptr}, {QStringLiteral("hosts"), hosts}});
+}
+
+void QmlBackend::handleLanAppCommand(int ws, const QJsonObject &command)
+{
+    auto *lan = LanShareServer::Instance();
+    if(!lan)
+        return;
+    const QString type = command.value(QStringLiteral("type")).toString();
+    QString message;
+    if(type != QStringLiteral("app_list") && !lan->HasControl(ws))
+    {
+        lan->SendAppMessage(QJsonObject{{QStringLiteral("type"), QStringLiteral("app_result")},
+            {QStringLiteral("message"), tr("Get control first")}}, ws);
+        return;
+    }
+    if(type == QStringLiteral("app_connect"))
+    {
+        if(session)
+            message = tr("Disconnect the current session first");
+        else
+        {
+            const QString id = command.value(QStringLiteral("id")).toString();
+            const int count = discovery_manager.GetHosts().size() + settings->GetManualHosts().size() + psn_hosts.size();
+            bool found = false;
+            for(int i = 0; i < count; ++i)
+            {
+                const auto server = displayServerAt(i);
+                if(id.isEmpty() || lanHostId(server) != id)
+                    continue;
+                const QString name = server.discovered ? server.discovery_host.host_name :
+                    (server.duid.isEmpty() ? server.registered_host.GetServerNickname() : server.psn_host.GetName());
+                connectToHost(i, name);
+                found = true;
+                message = tr("Connection requested");
+                break;
+            }
+            if(!found)
+                message = tr("Console is no longer available");
+        }
+    }
+    else if(type == QStringLiteral("app_disconnect"))
+    {
+        if(session)
+        {
+            stopSession(false);
+            message = tr("Disconnection requested");
+        }
+    }
+    if(!message.isEmpty())
+        lan->SendAppMessage(QJsonObject{{QStringLiteral("type"), QStringLiteral("app_result")}, {QStringLiteral("message"), message}}, ws);
+    sendLanAppState();
+}
+#endif

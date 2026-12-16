@@ -76,6 +76,7 @@ DialogView {
             anchors.fill: parent
             ToolBar {
                 id: psnTokenToolbar
+                background: Rectangle { color: "#9900CC" }
                 anchors {
                     top: parent.top
                     left: parent.left

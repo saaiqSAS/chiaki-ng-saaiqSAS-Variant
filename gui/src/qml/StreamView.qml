@@ -927,7 +927,7 @@ Item {
             sessionStopDialogActive = false;
             view.updateOverlayInteractionActive();
             if (closeAction)
-                Chiaki.stopSession(closeAction == 1);
+                Chiaki.stopSession(false);
         }
 
         ColumnLayout {
@@ -941,7 +941,7 @@ Item {
             Label {
                 Layout.topMargin: 10
                 Layout.alignment: Qt.AlignCenter
-                text: qsTr("Do you want the Console to go into sleep mode?")
+                text: qsTr("Disconnect from the console?")
                 font.pixelSize: 20
             }
 
@@ -951,18 +951,18 @@ Item {
                 spacing: 30
 
                 Button {
-                    id: sleepButton
+                    id: disconnectButton
                     Layout.preferredWidth: 200
                     Layout.minimumHeight: 80
                     Layout.maximumHeight: 80
-                    text: qsTr("Sleep")
+                    text: qsTr("Disconnect")
                     font.pixelSize: 24
                     Material.roundedScale: Material.SmallScale
                     Material.background: activeFocus ? parent.Material.accent : undefined
-                    KeyNavigation.right: noButton
+                    KeyNavigation.right: cancelButton
                     Keys.onReturnPressed: clicked()
                     Keys.onEscapePressed: sessionStopDialog.close()
-                    onVisibleChanged: if (visible) view.grabInput(sleepButton)
+                    onVisibleChanged: if (visible) view.grabInput(disconnectButton)
                     onClicked: {
                         sessionStopDialog.closeAction = 1;
                         sessionStopDialog.close();
@@ -970,19 +970,19 @@ Item {
                 }
 
                 Button {
-                    id: noButton
+                    id: cancelButton
                     Layout.preferredWidth: 200
                     Layout.minimumHeight: 80
                     Layout.maximumHeight: 80
-                    text: qsTr("No")
+                    text: qsTr("Cancel")
                     font.pixelSize: 24
                     Material.roundedScale: Material.SmallScale
                     Material.background: activeFocus ? parent.Material.accent : undefined
-                    KeyNavigation.left: sleepButton
+                    KeyNavigation.left: disconnectButton
                     Keys.onReturnPressed: clicked()
                     Keys.onEscapePressed: sessionStopDialog.close()
                     onClicked: {
-                        sessionStopDialog.closeAction = 2;
+                        sessionStopDialog.closeAction = 0;
                         sessionStopDialog.close();
                     }
                 }
@@ -1010,11 +1010,11 @@ Item {
                 closeAction = 0;
                 view.updateSeparateDialogGeometry(width, height);
                 requestActivate();
-                view.grabInput(separateSleepButton);
+                view.grabInput(separateDisconnectButton);
             } else {
                 view.releaseInput();
                 if (closeAction)
-                    Chiaki.stopSession(closeAction === 1);
+                    Chiaki.stopSession(false);
             }
             view.updateOverlayInteractionActive();
         }
@@ -1040,7 +1040,7 @@ Item {
             Label {
                 Layout.topMargin: 10
                 Layout.alignment: Qt.AlignCenter
-                text: qsTr("Do you want the Console to go into sleep mode?")
+                text: qsTr("Disconnect from the console?")
                 font.pixelSize: 20
             }
 
@@ -1050,15 +1050,15 @@ Item {
                 spacing: 30
 
                 Button {
-                    id: separateSleepButton
+                    id: separateDisconnectButton
                     Layout.preferredWidth: 200
                     Layout.minimumHeight: 80
                     Layout.maximumHeight: 80
-                    text: qsTr("Sleep")
+                    text: qsTr("Disconnect")
                     font.pixelSize: 24
                     Material.roundedScale: Material.SmallScale
                     Material.background: activeFocus ? parent.Material.accent : undefined
-                    KeyNavigation.right: separateNoButton
+                    KeyNavigation.right: separateCancelButton
                     Keys.onReturnPressed: clicked()
                     Keys.onEscapePressed: separateSessionStopWindow.visible = false
                     onClicked: {
@@ -1068,19 +1068,19 @@ Item {
                 }
 
                 Button {
-                    id: separateNoButton
+                    id: separateCancelButton
                     Layout.preferredWidth: 200
                     Layout.minimumHeight: 80
                     Layout.maximumHeight: 80
-                    text: qsTr("No")
+                    text: qsTr("Cancel")
                     font.pixelSize: 24
                     Material.roundedScale: Material.SmallScale
                     Material.background: activeFocus ? parent.Material.accent : undefined
-                    KeyNavigation.left: separateSleepButton
+                    KeyNavigation.left: separateDisconnectButton
                     Keys.onReturnPressed: clicked()
                     Keys.onEscapePressed: separateSessionStopWindow.visible = false
                     onClicked: {
-                        separateSessionStopWindow.closeAction = 2;
+                        separateSessionStopWindow.closeAction = 0;
                         separateSessionStopWindow.visible = false;
                     }
                 }

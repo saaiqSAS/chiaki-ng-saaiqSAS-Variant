@@ -39,3 +39,23 @@ chiaki.conf
 .cache/
 *.vscode
 site/
+
+# Local portable data and credentials
+/data/
+/portable.txt
+/lan-share-url.txt
+.env
+.env.*
+!.env.example
+*.p12
+*.pfx
+*.key
+*.log
+
+# Local packages and build artifacts
+/chiaki-ng-*.zip
+/chiaki-ng-Win/
+
+/scripts/holepunch/holepunch-go/holepunch
+/scripts/holepunch/refresh-go/refresh-token
+/scripts/holepunch/holepunch-go/hell.txt

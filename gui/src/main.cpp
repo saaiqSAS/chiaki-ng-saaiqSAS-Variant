@@ -19,7 +19,15 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #include <controllermanager.h>
 #include <discoverymanager.h>
 #include <qmlmainwindow.h>
+#include <portablemode.h>
+#ifdef CHIAKI_ENABLE_LAN_SHARE
+#include <lanshareserver.h>
+#include <QSaveFile>
+#endif
 #include <QApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QSettings>
 #include <QtTypes>
 
 #ifdef CHIAKI_ENABLE_CLI
@@ -40,6 +48,10 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #include <QCommandLineParser>
 #include <QMap>
 #include <QSurfaceFormat>
+
+#if defined(Q_OS_WIN)
+#include <windows.h>
+#endif
 
 Q_DECLARE_METATYPE(ChiakiLogLevel)
 Q_DECLARE_METATYPE(ChiakiRegistEventType)
@@ -64,6 +76,17 @@ static const QMap<QString, CLICommand> cli_commands = {
 int RunStream(QGuiApplication &app, const StreamSessionConnectInfo &connect_info);
 int RunMain(QGuiApplication &app, Settings *settings, bool exit_app_on_stream_exit);
 
+static QString ExecutableDirectory(int argc, char *argv[])
+{
+#if defined(Q_OS_WIN)
+	wchar_t executable_path[32768];
+	const DWORD length = GetModuleFileNameW(nullptr, executable_path, DWORD(std::size(executable_path)));
+	if(length > 0 && length < DWORD(std::size(executable_path)))
+		return QFileInfo(QString::fromWCharArray(executable_path, int(length))).absolutePath();
+#endif
+	return QFileInfo(QString::fromLocal8Bit(argc > 0 ? argv[0] : "")).absolutePath();
+}
+
 int real_main(int argc, char *argv[])
 {
 	qRegisterMetaType<DiscoveryHost>();
@@ -76,7 +99,17 @@ int real_main(int argc, char *argv[])
 	QGuiApplication::setOrganizationName("Chiaki");
 	QGuiApplication::setApplicationName("Chiaki");
 	QGuiApplication::setApplicationVersion(CHIAKI_VERSION);
-	QGuiApplication::setApplicationDisplayName("chiaki-ng");
+	QGuiApplication::setApplicationDisplayName("chiaki-ng saaiqSAS Varient");
+	// Configure portable settings before any Qt application internals can create
+	// QSettings. Resolve the executable path independently of the launch working dir.
+	const QString executable_dir = ExecutableDirectory(argc, argv);
+	if(QFileInfo::exists(QDir(executable_dir).filePath("portable.txt")))
+	{
+		const QString settings_dir = QDir(executable_dir).filePath("data/settings");
+		QDir().mkpath(settings_dir);
+		QSettings::setDefaultFormat(QSettings::IniFormat);
+		QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings_dir);
+	}
 #if defined(Q_OS_MACOS)
 	// Use a plain CAMetalLayer for Vulkan windows. Qt's own layer presents in step with each
 	// live resize, but our swapchain presents from the render thread, so every resize step
@@ -142,6 +175,24 @@ int real_main(int argc, char *argv[])
 	QtWebEngineQuick::initialize();
 #endif
 	QApplication app(argc, argv);
+#ifdef CHIAKI_ENABLE_LAN_SHARE
+	LanShareServer lanShareServer(CHIAKI_CODEC_H264, &app);
+	QString lanShareError;
+	if(lanShareServer.Start(&lanShareError))
+	{
+		const QString urlPath = QDir(ChiakiPortableMode() ? ChiakiPortableDataDir() : QDir::homePath()).filePath("lan-share-url.txt");
+		QDir().mkpath(QFileInfo(urlPath).absolutePath());
+		QSaveFile urlFile(urlPath);
+		if(urlFile.open(QIODevice::WriteOnly | QIODevice::Text))
+		{
+			urlFile.write(lanShareServer.Url().toUtf8() + "\n");
+			urlFile.commit();
+		}
+		qInfo("LAN browser server ready at %s", qPrintable(lanShareServer.Url()));
+	}
+	else
+		qWarning("LAN browser server could not start: %s", qPrintable(lanShareError));
+#endif
 
 #ifdef Q_OS_MACOS
 	QGuiApplication::setWindowIcon(QIcon(":/icons/chiaking_macos.svg"));
@@ -204,7 +255,7 @@ int real_main(int argc, char *argv[])
 		settings.SetCurrentProfile(parser.value(profile_option));
 	Settings alt_settings(parser.isSet(profile_option) ? "" : settings.GetCurrentProfile());
 	if(!settings.GetCurrentProfile().isEmpty())
-		QGuiApplication::setApplicationDisplayName(QString("chiaki-ng:%1").arg(settings.GetCurrentProfile()));
+		QGuiApplication::setApplicationDisplayName(QString("chiaki-ng saaiqSAS Varient:%1").arg(settings.GetCurrentProfile()));
 	bool use_alt_settings = false;
 	if(!parser.isSet(profile_option))
 		use_alt_settings = true;

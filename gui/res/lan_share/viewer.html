@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Chiaki LAN Play</title>
+<style>
+:root {
+  color-scheme: dark;
+  font: 16px system-ui, sans-serif;
+  background: #000;
+  color: #fff;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
+main { position: fixed; inset: 0; }
+video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+[hidden] { display: none !important; }
+
+#browserMenu {
+  position: fixed; z-index: 15; top: 10px; left: 10px;
+  display: flex; align-items: flex-start; gap: 8px; max-width: calc(100vw - 20px);
+}
+#toolbarToggle, #toolbar button {
+  appearance: none; -webkit-appearance: none;
+  border: 1px solid #ffffff66; border-radius: 10px; background: transparent; color: #fff;
+  text-shadow: 0 1px 3px #000; -webkit-tap-highlight-color: transparent;
+}
+#toolbarToggle {
+  width: 36px; height: 36px; flex: 0 0 36px; padding: 0; font-size: 19px;
+  opacity: .75; cursor: pointer;
+}
+#toolbarToggle:hover, #toolbarToggle:focus-visible, #toolbarToggle[aria-expanded=true] { opacity: 1; }
+#toolbar {
+  width: min(510px, calc(100vw - 64px)); padding: 12px;
+  border: 1px solid #ffffff33; border-radius: 12px; background: #101827ed;
+  max-height: calc(100dvh - 20px); overflow: auto; touch-action: pan-y;
+}
+.toolbarTitle { margin: 0 0 5px; font-size: 16px; font-weight: 650; }
+.toolbarActions { display: flex; flex-wrap: wrap; gap: 6px; }
+#toolbar button { padding: 8px 11px; font: inherit; font-size: 14px; cursor: pointer; }
+#toolbar button:disabled { opacity: .5; cursor: default; }
+#status { display: block; margin: 0 0 9px; color: #d8e3f5; font-size: 13px; }
+#appPanel { margin-top: 12px; padding-top: 12px; border-top: 1px solid #ffffff33; }
+#appPanel h2 { margin: 0 0 8px; font-size: 18px; }
+#appPanel button { margin: 3px 0; }
+#hostList { display: grid; gap: 4px; }
+#hostList button { text-align: left; }
+#viewerStatus, #appMessage { color: #c3cee0; font-size: 13px; }
+
+.controls {
+  position: fixed; inset: 0; z-index: 6; opacity: 1; transition: opacity .35s;
+  pointer-events: none; touch-action: none;
+}
+.controls.hidden { opacity: 0; }
+.controls button, .stick {
+  appearance: none; -webkit-appearance: none; -webkit-tap-highlight-color: transparent;
+  pointer-events: auto; border: 1px solid #ffffff88; border-radius: 50%;
+  background: transparent; color: white; font-size: clamp(15px, 2.4vw, 25px);
+  text-shadow: 0 1px 3px #000, 0 0 3px #000; touch-action: none; user-select: none;
+  width: clamp(44px, 7vw, 68px); height: clamp(44px, 7vw, 68px);
+}
+.controls button:active, .stick:active { background: transparent; border-color: white; color: #b9dcff; }
+.pad, .face {
+  position: absolute; display: grid; gap: 4px; bottom: 12vh;
+  grid-template: repeat(3, clamp(44px, 7vw, 68px)) / repeat(3, clamp(44px, 7vw, 68px));
+}
+.pad { left: 3vw; }
+.face { right: 3vw; }
+.pad [data-direction=up] { grid-area: 1 / 2; }
+.pad [data-direction=left] { grid-area: 2 / 1; }
+.pad [data-direction=right] { grid-area: 2 / 3; }
+.pad [data-direction=down] { grid-area: 3 / 2; }
+.face button:nth-child(1) { grid-area: 1 / 2; }
+.face button:nth-child(2) { grid-area: 2 / 3; }
+.face button:nth-child(3) { grid-area: 3 / 2; }
+.face button:nth-child(4) { grid-area: 2 / 1; }
+.sidebuttons { position: absolute; top: 12vh; display: flex; flex-direction: column; gap: 8px; }
+.sidebuttons.left { left: 3vw; }
+.sidebuttons.right { right: 3vw; }
+.sidebuttons button, .utilityButtons button {
+  border-radius: 14px; width: auto; min-width: 58px; height: 42px; font-size: 14px; padding: 0 10px;
+}
+.utilityButtons {
+  position: absolute; top: 12vh; left: 0; right: 0; margin: auto;
+  width: max-content; display: flex; gap: 8px;
+}
+#psButton {
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: 5vh;
+  width: 54px; min-width: 0; height: 54px; border-radius: 50%;
+}
+.sticks .stick {
+  position: absolute; bottom: 2vh; width: clamp(76px, 14vw, 132px); height: clamp(76px, 14vw, 132px);
+}
+.sticks [data-stick=left] { left: calc(3vw + 3 * clamp(44px, 7vw, 68px) + 16px); }
+.sticks [data-stick=right] { right: calc(3vw + 3 * clamp(44px, 7vw, 68px) + 16px); }
+.knob {
+  position: absolute; width: 40%; height: 40%; left: 30%; top: 30%;
+  border: 1px solid #ffffffaa; border-radius: 50%; background: transparent; pointer-events: none;
+}
+body.spectator .controls, body.panel-open .controls { display: none; }
+
+@media (max-width: 700px), (max-height: 540px), (pointer: coarse) and (max-width: 1100px) {
+  .controls {
+    --button: clamp(34px, min(11vw, 13vh), 48px);
+    --gap: clamp(3px, .8vmin, 6px);
+    --stick: clamp(44px, min(19vw, 16vh), 80px);
+    --utility: clamp(30px, 9vh, 38px);
+    --top: max(8px, env(safe-area-inset-top, 0px));
+    --bottom: max(8px, env(safe-area-inset-bottom, 0px));
+    --left: max(8px, env(safe-area-inset-left, 0px));
+    --right: max(8px, env(safe-area-inset-right, 0px));
+    --pad-width: calc(3 * var(--button) + 2 * var(--gap));
+  }
+  #browserMenu {
+    top: max(8px, env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%);
+  }
+  #toolbarToggle { width: 32px; height: 32px; flex-basis: 32px; font-size: 17px; }
+  body.toolbar-open #browserMenu {
+    left: max(8px, env(safe-area-inset-left, 0px)); transform: none; flex-direction: column;
+    max-width: calc(100vw - 16px);
+  }
+  #toolbar { width: min(510px, calc(100vw - 16px)); }
+  .pad, .face {
+    bottom: calc(var(--bottom) + var(--utility) + var(--gap)); gap: var(--gap);
+    grid-template: repeat(3, var(--button)) / repeat(3, var(--button));
+  }
+  .pad { left: var(--left); }
+  .face { right: var(--right); }
+  .controls button { width: var(--button); height: var(--button); font-size: clamp(14px, 3.5vw, 22px); }
+  .sidebuttons { top: var(--top); flex-direction: row; gap: var(--gap); }
+  .sidebuttons.left { left: var(--left); }
+  .sidebuttons.right { right: var(--right); }
+  .sidebuttons button {
+    min-width: 0; padding: 0; border-radius: 50%; font-size: clamp(11px, 3.3vw, 15px);
+  }
+  .utilityButtons {
+    top: auto; bottom: var(--bottom); gap: var(--gap);
+  }
+  .utilityButtons button {
+    width: auto; min-width: 0; height: var(--utility); padding: 0 7px;
+    font-size: clamp(11px, 3.1vw, 14px); border-radius: 12px;
+  }
+  #psButton { position: static; transform: none; width: var(--utility); height: var(--utility); padding: 0; border-radius: 50%; }
+  .sticks .stick {
+    bottom: calc(var(--bottom) + var(--utility) + 2 * var(--gap) + var(--pad-width));
+    width: var(--stick); height: var(--stick);
+  }
+  .sticks [data-stick=left] { left: calc(var(--left) + (var(--pad-width) - var(--stick)) / 2); }
+  .sticks [data-stick=right] { right: calc(var(--right) + (var(--pad-width) - var(--stick)) / 2); }
+}
+@media (min-width: 540px) and (max-width: 700px),
+       (min-width: 540px) and (max-height: 540px),
+       (pointer: coarse) and (min-width: 540px) and (max-width: 1100px) {
+  .sticks .stick { bottom: calc(var(--bottom) + var(--utility) + var(--gap)); }
+  .sticks [data-stick=left] { left: calc(var(--left) + var(--pad-width) + var(--gap)); }
+  .sticks [data-stick=right] { right: calc(var(--right) + var(--pad-width) + var(--gap)); }
+}
+@media (max-width: 539px) and (max-height: 400px) {
+  .controls {
+    --button: clamp(28px, 10vh, 36px);
+    --stick: clamp(34px, 13vh, 52px);
+    --utility: 28px;
+  }
+}
+</style>
+</head>
+<body class="spectator">
+<div id="browserMenu">
+  <button id="toolbarToggle" aria-label="Browser controls" aria-controls="toolbar" aria-expanded="false" title="Browser controls">☰</button>
+  <div id="toolbar" hidden>
+    <div class="toolbarTitle">Chiaki-ng saaiqSAS Varient</div>
+    <span id="status" role="status">Connecting…</span>
+    <div class="toolbarActions">
+      <button id="appToggle" aria-expanded="false">Chiaki controls</button>
+      <button id="controlButton" disabled>Get control</button>
+      <button id="fullscreen">⛶ Fullscreen</button>
+      <button id="retry" hidden>Reconnect browser</button>
+      <button id="retryVideo" hidden>Retry video</button>
+    </div>
+    <section id="appPanel" hidden>
+      <h2>Chiaki controls</h2>
+      <p id="viewerStatus" role="status">Connecting viewers…</p>
+      <div id="hostList"></div>
+      <button id="refresh">Refresh consoles</button>
+      <button id="disconnect" disabled>Disconnect session</button>
+      <p id="appMessage" role="status"></p>
+    </section>
+  </div>
+</div>
+<main>
+<video id="screen" autoplay playsinline muted></video>
+<div class="controls" id="controls">
+<div class="pad">
+<button data-direction="up" data-bit="64" aria-label="D-pad up">▲</button><button data-direction="left" data-bit="16" aria-label="D-pad left">◀</button><button data-direction="down" data-bit="128" aria-label="D-pad down">▼</button><button data-direction="right" data-bit="32" aria-label="D-pad right">▶</button>
+</div>
+<div class="face">
+<button data-bit="8">△</button><button data-bit="2">○</button><button data-bit="1">×</button><button data-bit="4">□</button>
+</div>
+<div class="sidebuttons left"><button data-trigger="l2">L2</button><button data-bit="256">L1</button><button data-bit="1024">L3</button></div>
+<div class="sidebuttons right"><button data-bit="2048">R3</button><button data-bit="512">R1</button><button data-trigger="r2">R2</button></div>
+<div class="utilityButtons">
+<button data-bit="16384">Touchpad</button><button id="psButton" data-bit="32768">PS</button><button data-bit="8192">Share</button><button data-bit="4096">Options</button>
+</div>
+<div class="sticks"><div class="stick" data-stick="left"><span class="knob"></span></div><div class="stick" data-stick="right"><span class="knob"></span></div></div>
+</div>
+</main>
+<script>
+(() => {
+  const status = document.getElementById('status');
+  const video = document.getElementById('screen');
+  const streamCodec = '__VIDEO_CODEC__'.toLowerCase();
+  const state = {buttons:0,lx:0,ly:0,rx:0,ry:0,l2:0,r2:0};
+  const controls = document.getElementById('controls');
+  let hideTimer;
+  const showControls = () => { controls.classList.remove('hidden'); clearTimeout(hideTimer); hideTimer=setTimeout(()=>controls.classList.add('hidden'),2500); };
+  ['pointermove','pointerdown','touchstart','keydown'].forEach(type=>document.addEventListener(type,showControls,{passive:true}));
+  showControls();
+  const menu = document.getElementById('browserMenu');
+  const menuToggle = document.getElementById('toolbarToggle');
+  const toolbar = document.getElementById('toolbar');
+  const fullscreen = document.getElementById('fullscreen');
+  function setToolbarOpen(open) {
+    toolbar.hidden=!open;
+    document.body.classList.toggle('toolbar-open',open);
+    menuToggle.setAttribute('aria-expanded',String(open));
+    if(!open) {
+      panel.hidden=true;
+      toggle.setAttribute('aria-expanded','false');
+      document.body.classList.remove('panel-open');
+    }
+  }
+  menuToggle.onclick=()=>setToolbarOpen(toolbar.hidden);
+  document.addEventListener('pointerdown',e=>{ if(!toolbar.hidden && !menu.contains(e.target)) setToolbarOpen(false); });
+  document.addEventListener('keydown',e=>{ if(e.key==='Escape' && !toolbar.hidden) { setToolbarOpen(false); menuToggle.focus(); } });
+  fullscreen.onclick=async()=>{
+    try {
+      if(!document.fullscreenElement) await document.documentElement.requestFullscreen();
+      else await document.exitFullscreen();
+    } catch {}
+    setToolbarOpen(false); showControls();
+  };
+  document.addEventListener('fullscreenchange',()=>{ fullscreen.textContent=document.fullscreenElement?'Exit fullscreen':'⛶ Fullscreen'; });
+  video.addEventListener('playing', () => { status.textContent='Video playing'; });
+  video.addEventListener('click', () => video.play().catch(()=>{}));
+  let channel = null, pc = null, ws = null, connected = false;
+  let hasControl = false, generation = 0, appState = {session:false, hosts:[]};
+  const controlButton = document.getElementById('controlButton');
+  const viewerStatus = document.getElementById('viewerStatus');
+  const retryVideo = document.getElementById('retryVideo');
+  const panel = document.getElementById('appPanel');
+  const toggle = document.getElementById('appToggle');
+  const retry = document.getElementById('retry');
+  const message = document.getElementById('appMessage');
+  const hostList = document.getElementById('hostList');
+  const disconnect = document.getElementById('disconnect');
+  const command = data => {
+    if(connected && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data));
+    else message.textContent = 'Reconnect to the sharing server first.';
+  };
+  function renderAppState() {
+    disconnect.disabled = !hasControl || !appState.session;
+    hostList.replaceChildren();
+    if(!appState.hosts?.length) hostList.textContent='No paired consoles found.';
+    for(const host of appState.hosts || []) {
+      const button=document.createElement('button');
+      button.textContent=(host.name || 'Console')+' · PS'+(host.ps5?5:4)+' · '+host.state;
+      button.disabled=!hasControl || !!appState.session;
+      button.onclick=()=>command({type:'app_connect',id:host.id});
+      hostList.appendChild(button);
+    }
+  }
+  function updateControl(has, owner, count, epoch) {
+    const lost=hasControl && !has;
+    hasControl=!!has; generation=hasControl ? epoch : 0;
+    document.body.classList.toggle('spectator', !hasControl);
+    controlButton.disabled=!connected;
+    controlButton.textContent=hasControl ? 'Release control' : 'Get control';
+    viewerStatus.textContent=count+' viewer'+(count===1?'':'s')+' · '+
+      (hasControl?'You have control':owner?'Another viewer has control':'Control is available');
+    if(lost) {
+      state.buttons=state.lx=state.ly=state.rx=state.ry=state.l2=state.r2=0;
+      message.textContent='Control transferred. You can still watch the video.';
+    } else if(hasControl) message.textContent='You have control.';
+    renderAppState();
+  }
+  controlButton.onclick=()=>command({type:hasControl?'release_control':'take_control'});
+  retryVideo.onclick=()=>{ retryVideo.hidden=true; command({type:'restart_stream'}); };
+  toggle.onclick = () => {
+    panel.hidden = !panel.hidden;
+    document.body.classList.toggle('panel-open', !panel.hidden);
+    toggle.setAttribute('aria-expanded', String(!panel.hidden));
+    if(!panel.hidden) command({type:'app_list'});
+  };
+  document.getElementById('refresh').onclick = () => command({type:'app_list'});
+  disconnect.onclick = () => command({type:'app_disconnect'});
+  function closePeer() {
+    if(channel) { channel.close(); channel = null; }
+    if(pc) { const old=pc; pc=null; old.close(); }
+    video.srcObject = null;
+    state.buttons=state.lx=state.ly=state.rx=state.ry=state.l2=state.r2=0;
+  }
+  async function startPeer() {
+    closePeer();
+    const codecs = RTCRtpReceiver.getCapabilities('video')?.codecs || [];
+    const h264 = codecs.filter(c => c.mimeType.toLowerCase()==='video/h264' && /packetization-mode=1/.test(c.sdpFmtpLine||''));
+    if(!h264.length) { status.textContent='H.264 WebRTC video is unavailable in this browser'; return; }
+    try {
+      const peer = pc = new RTCPeerConnection({iceServers:[]});
+      const transceiver = peer.addTransceiver('video',{direction:'recvonly'});
+      if(transceiver.setCodecPreferences) transceiver.setCodecPreferences(h264);
+      const input = channel = peer.createDataChannel('chiaki-input');
+      peer.ontrack = e => {
+        if(pc !== peer) return;
+        video.srcObject = e.streams[0] || new MediaStream([e.track]);
+        status.textContent='Waiting for video…';
+        video.play().catch(()=>{ status.textContent='Click the video to start playback'; });
+      };
+      peer.onconnectionstatechange = () => {
+        if(pc===peer && ['failed','disconnected'].includes(peer.connectionState)) {
+          status.textContent='Stream disconnected'; retryVideo.hidden=false;
+        }
+      };
+      input.onopen = () => {
+        if(pc===peer && video.paused) status.textContent='Connected · waiting for video';
+      };
+      input.onclose = () => { if(channel===input) state.buttons=state.lx=state.ly=state.rx=state.ry=state.l2=state.r2=0; };
+      status.textContent='Negotiating video…';
+      await peer.setLocalDescription(await peer.createOffer());
+      if(peer.iceGatheringState !== 'complete') await new Promise(resolve => {
+        const done=()=>{if(peer.iceGatheringState==='complete' || peer.signalingState==='closed'){
+          peer.removeEventListener('icegatheringstatechange',done); resolve();}};
+        peer.addEventListener('icegatheringstatechange',done);
+        peer.addEventListener('signalingstatechange',done);
+      });
+      if(pc===peer && ws?.readyState===WebSocket.OPEN)
+        ws.send(JSON.stringify({type:'offer',sdp:peer.localDescription.sdp}));
+    } catch(e) { status.textContent='Could not start stream'; console.error(e); }
+  }
+  function connectBrowser() {
+    retry.hidden=true;
+    const socket = ws = new WebSocket(`ws://${location.host}/ws`);
+    socket.onopen = () => socket.send(JSON.stringify({type:'hello'}));
+    socket.onmessage = async event => {
+      if(ws!==socket) return;
+      let msg; try { msg=JSON.parse(event.data); } catch { return; }
+      if(msg.type==='ready') {
+        connected=true; retryVideo.hidden=true; command({type:'app_list'}); await startPeer();
+      } else if(msg.type==='answer') {
+        try { if(pc) await pc.setRemoteDescription({type:msg.descriptionType,sdp:msg.sdp}); }
+        catch(e) { status.textContent='WebRTC negotiation failed'; console.error(e); }
+      } else if(msg.type==='status') {
+        connected=true; retryVideo.hidden=true; closePeer(); status.textContent=msg.message || 'No console session connected';
+        command({type:'app_list'});
+      } else if(msg.type==='control_state') {
+        updateControl(msg.hasControl, msg.hasOwner, msg.viewers, msg.generation);
+      } else if(msg.type==='app_state') {
+        appState=msg; renderAppState();
+      } else if(msg.type==='stream_error') {
+        closePeer(); status.textContent=msg.message || 'Video connection failed'; retryVideo.hidden=false;
+      } else if(msg.type==='app_result') message.textContent=msg.message;
+      else if(msg.type==='error') {
+        status.textContent=msg.message || 'Connection error'; message.textContent=status.textContent;
+      }
+    };
+    socket.onclose=()=>{
+      if(ws!==socket) return;
+      connected=false; closePeer(); updateControl(false,false,0,0); retryVideo.hidden=true;
+      retry.hidden=false; setToolbarOpen(true);
+      if(!message.textContent) message.textContent='Sharing server disconnected. Reconnect to watch again.';
+      status.textContent='Sharing server disconnected';
+    };
+    socket.onerror=()=>{ status.textContent='Sharing server connection failed'; };
+  }
+  retry.onclick=()=>{ message.textContent=''; status.textContent='Connecting…'; connectBrowser(); };
+  connectBrowser();
+  const gamepadInput = () => {
+    const pad = Array.from(navigator.getGamepads ? navigator.getGamepads() : []).find(g=>g && g.connected);
+    if(!pad) return {buttons:0,lx:0,ly:0,rx:0,ry:0,l2:0,r2:0};
+    const pressed=i=>!!pad.buttons[i]?.pressed;
+    let buttons=0;
+    [[0,1],[1,2],[2,4],[3,8],[4,256],[5,512],[8,8192],[9,4096],[10,1024],[11,2048],[12,64],[13,128],[14,16],[15,32],[16,32768],[17,16384]].forEach(([i,b])=>{if(pressed(i))buttons|=b;});
+    const axis=i=>{const v=pad.axes[i]||0;return Math.abs(v)<0.12?0:Math.round(v*32767);};
+    return {buttons,lx:axis(0),ly:axis(1),rx:axis(2),ry:axis(3),l2:Math.round((pad.buttons[6]?.value||0)*255),r2:Math.round((pad.buttons[7]?.value||0)*255)};
+  };
+  const send=(g=gamepadInput())=>{if(hasControl && channel && channel.readyState==='open') channel.send(JSON.stringify({type:'input',generation,buttons:state.buttons|g.buttons,lx:state.lx||g.lx,ly:state.ly||g.ly,rx:state.rx||g.rx,ry:state.ry||g.ry,l2:Math.max(state.l2,g.l2),r2:Math.max(state.r2,g.r2)}));};
+  setInterval(()=>{const g=gamepadInput();if(hasControl && (g.buttons||g.lx||g.ly||g.rx||g.ry||g.l2||g.r2))showControls();send(g);},33);
+  document.querySelectorAll('button[data-bit]').forEach(button=>{
+    const bit=Number(button.dataset.bit);
+    const down=e=>{e.preventDefault();state.buttons|=bit;button.setPointerCapture?.(e.pointerId);};
+    const up=e=>{e.preventDefault();state.buttons&=~bit;};
+    button.addEventListener('pointerdown',down);button.addEventListener('pointerup',up);button.addEventListener('pointercancel',up);button.addEventListener('lostpointercapture',up);
+  });
+  document.querySelectorAll('button[data-trigger]').forEach(button=>{
+    const key=button.dataset.trigger;
+    const down=e=>{e.preventDefault();state[key]=255;button.setPointerCapture?.(e.pointerId);};
+    const up=e=>{e.preventDefault();state[key]=0;};
+    button.addEventListener('pointerdown',down);button.addEventListener('pointerup',up);button.addEventListener('pointercancel',up);button.addEventListener('lostpointercapture',up);
+  });
+  document.querySelectorAll('.stick').forEach(stick=>{
+    const side=stick.dataset.stick, knob=stick.querySelector('.knob');let pointer=null;
+    const move=e=>{if(pointer!==e.pointerId)return;e.preventDefault();const r=stick.getBoundingClientRect(),dx=(e.clientX-(r.left+r.width/2))/(r.width*.34),dy=(e.clientY-(r.top+r.height/2))/(r.height*.34),mag=Math.min(1,Math.hypot(dx,dy)),x=Math.max(-1,Math.min(1,dx)),y=Math.max(-1,Math.min(1,dy));knob.style.transform=`translate(${x*mag*75}%,${y*mag*75}%)`;state[side==='left'?'lx':'rx']=Math.round(x*mag*32767);state[side==='left'?'ly':'ry']=Math.round(y*mag*32767);};
+    const end=e=>{if(pointer!==e.pointerId)return;pointer=null;knob.style.transform='';state[side==='left'?'lx':'rx']=0;state[side==='left'?'ly':'ry']=0;};
+    stick.addEventListener('pointerdown',e=>{e.preventDefault();pointer=e.pointerId;stick.setPointerCapture(e.pointerId);move(e);});stick.addEventListener('pointermove',move);stick.addEventListener('pointerup',end);stick.addEventListener('pointercancel',end);
+  });
+  window.addEventListener('blur',()=>{state.buttons=0;state.lx=state.ly=state.rx=state.ry=0;send();});
+  window.addEventListener('pagehide',()=>{state.buttons=0;send();closePeer();ws?.close();});
+})();
+</script>
+</body>
+</html>

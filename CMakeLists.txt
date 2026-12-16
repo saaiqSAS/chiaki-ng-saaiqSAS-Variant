@@ -12,6 +12,7 @@ endmacro()
 option(CHIAKI_ENABLE_TESTS "Enable tests for Chiaki" ON)
 option(CHIAKI_ENABLE_CLI "Enable CLI for Chiaki" ON)
 option(CHIAKI_ENABLE_GUI "Enable Qt GUI" ON)
+option(CHIAKI_ENABLE_LAN_SHARE "Enable the experimental LAN browser sharing relay" OFF)
 option(CHIAKI_ENABLE_ANDROID "Enable Android (Use only as part of the Gradle Project)" OFF)
 option(CHIAKI_ENABLE_BOREALIS "Enable Borealis GUI (For Nintendo Switch or PC)" OFF)
 tri_option(CHIAKI_ENABLE_SETSU "Enable libsetsu for touchpad input from controller" AUTO)
@@ -250,6 +251,36 @@ endif()
 
 if(CHIAKI_ENABLE_GUI)
 	find_package(SDL2 MODULE REQUIRED)
+endif()
+
+if(CHIAKI_ENABLE_LAN_SHARE)
+	if(NOT CHIAKI_ENABLE_GUI)
+		message(FATAL_ERROR "CHIAKI_ENABLE_LAN_SHARE requires CHIAKI_ENABLE_GUI=ON")
+	endif()
+	if(CMAKE_VERSION VERSION_LESS 3.21)
+		message(FATAL_ERROR "CHIAKI_ENABLE_LAN_SHARE requires CMake 3.21 or newer for libdatachannel media support")
+	endif()
+	include(FetchContent)
+	set(NO_TESTS ON CACHE BOOL "Disable libdatachannel tests" FORCE)
+	set(NO_EXAMPLES ON CACHE BOOL "Disable libdatachannel examples" FORCE)
+	set(USE_SYSTEM_JSON OFF CACHE BOOL "Use bundled libdatachannel JSON dependency" FORCE)
+	if(MINGW)
+		# The bundled libsrtp enables -Werror by default; MinGW reports its
+		# Windows printf format handling as an error for a valid %zu format.
+		set(ENABLE_WARNINGS_AS_ERRORS OFF)
+	endif()
+	FetchContent_Declare(libdatachannel
+		GIT_REPOSITORY https://github.com/paullouisageneau/libdatachannel.git
+		GIT_TAG v0.25.0
+		GIT_SHALLOW TRUE
+		GIT_SUBMODULES_RECURSE TRUE
+	)
+	FetchContent_MakeAvailable(libdatachannel)
+	if(MINGW AND TARGET usrsctp)
+		# The bundled usrsctp MinGW sources use min()/max() from minmax.h.
+		# Chiaki defines NOMINMAX globally, so enable those macros for this target.
+		target_compile_options(usrsctp PRIVATE -UNOMINMAX)
+	endif()
 endif()
 
 if(CHIAKI_ENABLE_SETSU)
