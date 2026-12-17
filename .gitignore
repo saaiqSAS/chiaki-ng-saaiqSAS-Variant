@@ -51,6 +51,9 @@ site/
 *.pfx
 *.key
 *.log
+lan-share-key.pem
+lan-share-cert.pem
+lan-share-root.cer
 
 # Local packages and build artifacts
 /chiaki-ng-*.zip

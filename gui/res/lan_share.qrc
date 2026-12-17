@@ -1,5 +1,6 @@
 <RCC>
     <qresource prefix="/lan_share">
         <file alias="viewer.html">lan_share/viewer.html</file>
+        <file alias="input.js">lan_share/input.js</file>
     </qresource>
 </RCC>

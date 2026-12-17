@@ -11,11 +11,17 @@
 #include <QHash>
 #include <QTcpServer>
 #include <QTimer>
+#include <memory>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0) && !defined(QT_NO_SSL)
+#include <QSslServer>
+#endif
 #include <chiaki/controller.h>
 #include <chiaki/common.h>
 #include <rtc/rtc.h>
 #include <atomic>
 
+class LanVideoAdaptive;
+class LanAudioEncoder;
 class LanShareServer : public QObject
 {
 	Q_OBJECT
@@ -28,6 +34,8 @@ public:
 	void SetSessionActive(bool active, ChiakiCodec streamCodec = CHIAKI_CODEC_H264);
 	QString Url() const { return url; }
 	void PublishVideoSample(const uint8_t *data, size_t size);
+	void SetAudioFormat(unsigned int channels, unsigned int rate);
+	void PublishAudioPcm(const int16_t *pcm, size_t frames);
 	void SendAppMessage(const QJsonObject &message, int ws = -1);
 	bool HasControl(int ws);
 
@@ -39,11 +47,18 @@ signals:
 private:
 	struct Viewer
 	{
+		QString name;
 		int pc = -1;
 		int track = -1;
+		int audioTrack = -1;
 		int channel = -1;
+		bool vp8 = false;
+		bool transcoded = false;
 		bool needsKeyframe = true;
 		qint64 lastInputMs = 0;
+		qint64 statsMs = 0;
+		bool poorQuality = false;
+		bool severeQuality = false;
 	};
 	static void WebSocketClient(int server, int ws, void *ptr);
 	static void WebSocketMessage(int ws, const char *message, int size, void *ptr);
@@ -63,6 +78,13 @@ private:
 	void OnDataChannelMessage(int dc, const char *message, int size);
 	void OnPeerStateChanged(int pc, rtcState state);
 	void ApplySessionActive(bool active, ChiakiCodec streamCodec);
+	void PublishEncodedVideoSample(const uint8_t *data, size_t size, ChiakiCodec outputCodec, bool transcoded);
+	void PublishEncodedVp8Sample(const QByteArray &sample);
+	bool CanAdaptVideo() const;
+	void OnVideoEncoderFailed(bool vp8);
+	void PublishEncodedAudio(const uint8_t *data, size_t size, uint32_t timestamp);
+	void UpdateQualityLocked();
+	void HandleQualityLocked(int ws, const QJsonObject &message);
 	void RequestVideoKeyframe();
 	void CreateViewerPeer(int ws, const QString &sdp);
 	int ViewerForPeerLocked(int pc) const;
@@ -73,6 +95,15 @@ private:
 	void ReleaseControlLocked();
 
 	QTcpServer httpServer;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0) && !defined(QT_NO_SSL)
+	QSslServer httpsServer;
+#endif
+	std::unique_ptr<LanVideoAdaptive> adaptive;
+	std::unique_ptr<LanVideoAdaptive> vp8Adaptive;
+	std::unique_ptr<LanAudioEncoder> audioEncoder;
+	unsigned int audioChannels = 0, audioRate = 0;
+	int qualityLevel = 0, badSamples = 0, goodSamples = 0;
+	qint64 lastQualityEvaluationMs = 0, lastQualityChangeMs = 0;
 	QString url, shareAddress;
 	ChiakiCodec codec;
 	QByteArray videoVps, videoSps, videoPps;

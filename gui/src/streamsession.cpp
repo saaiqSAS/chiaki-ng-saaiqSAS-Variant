@@ -1480,6 +1480,9 @@ void StreamSession::SetLanShareControllerState(quint32 buttons, int left_x, int 
 
 void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 {
+#if CHIAKI_ENABLE_LAN_SHARE
+	if(lan_share_server) lan_share_server->SetAudioFormat(channels, rate);
+#endif
 	StopAudioOutDrainThread();
 	allow_unmute = true;
 	if(start_mic_unmuted)
@@ -2060,6 +2063,9 @@ void StreamSession::StopSdeckHaptics()
 
 void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 {
+#if CHIAKI_ENABLE_LAN_SHARE
+	if(lan_share_server) lan_share_server->PublishAudioPcm(og_buf, samples_count);
+#endif
 	if(!audio_out || !audio_volume)
 		return;
 

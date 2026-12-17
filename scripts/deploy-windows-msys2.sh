@@ -123,8 +123,15 @@ shopt -u nullglob
 
 windeployqt6.exe --no-translations --qmldir="$qml_dir" "$output_dir/$(basename "$exe_path")"
 
+# The OpenSSL TLS backend supports the LAN HTTPS server's PEM certificate and key.
+if [[ -f "$msys_prefix/share/qt6/plugins/tls/qopensslbackend.dll" ]]; then
+    mkdir -p "$output_dir/tls"
+    cp "$msys_prefix/share/qt6/plugins/tls/qopensslbackend.dll" "$output_dir/tls/"
+fi
+
 # Mark staged builds as portable so settings, pairings, logs and the share URL live beside the app.
 touch "$output_dir/portable.txt"
+cp "$(dirname "${BASH_SOURCE[0]}")/enable-lan-https.ps1" "$output_dir/"
 
 # Remove system-provided DLLs that Windows already supplies and
 # should not be bundled with the MSYS2 build (e.g. D3D compiler). Use

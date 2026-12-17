@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 
 #include <lanshareserver.h>
+#include <lanvideoadaptive.h>
+#include <lanaudioencoder.h>
 
 #include <QByteArray>
 #include <QDateTime>
@@ -12,17 +14,56 @@
 #include <QList>
 #include <QNetworkInterface>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QResource>
 #include <QTcpSocket>
 #include <QUdpSocket>
 #include <QTimer>
 #include <QDebug>
+#include <QCoreApplication>
+#include <QDir>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0) && !defined(QT_NO_SSL)
+#include <QSslCertificate>
+#include <QSslConfiguration>
+#include <QSslKey>
+#include <QSslSocket>
+#endif
 
 #include <algorithm>
 #include <limits>
 
 static constexpr quint16 LAN_SHARE_HTTP_PORT = 80;
 static constexpr quint16 LAN_SHARE_FALLBACK_HTTP_PORT = 8080;
+static constexpr quint16 LAN_SHARE_HTTPS_PORT = 8443;
+static constexpr int qualityHeights[] = {720, 540, 360, 240, 144};
+static constexpr int audioBitrates[] = {48000, 40000, 32000, 24000, 20000};
+
+struct BrowserAudioOffer { QByteArray mid; int payloadType = -1; };
+static BrowserAudioOffer ParseBrowserAudioOffer(const QString &sdp)
+{
+	BrowserAudioOffer result;
+	bool inAudio = false;
+	for(const QByteArray &rawLine : sdp.toUtf8().split('\n'))
+	{
+		const QByteArray line = rawLine.trimmed();
+		if(line.startsWith("m="))
+		{
+			if(inAudio) break;
+			inAudio = line.startsWith("m=audio ") && !line.startsWith("m=audio 0 ");
+		}
+		else if(inAudio && line.startsWith("a=mid:")) result.mid = line.mid(6);
+		else if(inAudio && line.startsWith("a=rtpmap:"))
+		{
+			const int space = line.indexOf(' ', 9);
+			bool ok = false;
+			const int pt = space > 9 ? line.mid(9, space - 9).toInt(&ok) : -1;
+			if(ok && pt >= 0 && pt <= 127 && line.mid(space + 1).toUpper() == "OPUS/48000/2")
+				result.payloadType = pt;
+		}
+	}
+	if(result.mid.isEmpty() || result.mid.size() > 64) return {};
+	return result;
+}
 
 struct BrowserVideoOffer
 {
@@ -31,13 +72,12 @@ struct BrowserVideoOffer
 	int payloadType = -1;
 };
 
-static BrowserVideoOffer ParseBrowserVideoOffer(const QString &sdp, ChiakiCodec codec, const QByteArray &profilePrefix)
+static BrowserVideoOffer ParseBrowserVideoOffer(const QString &sdp, const QByteArray &wanted, bool h264, const QByteArray &profilePrefix)
 {
 	BrowserVideoOffer result;
 	QList<int> payloads;
 	QHash<int, QByteArray> profiles;
 	bool inVideo = false;
-	const QByteArray wanted = codec == CHIAKI_CODEC_H264 ? "H264/90000" : "H265/90000";
 	for(const QByteArray &rawLine : sdp.toUtf8().split('\n'))
 	{
 		const QByteArray line = rawLine.trimmed();
@@ -75,7 +115,7 @@ static BrowserVideoOffer ParseBrowserVideoOffer(const QString &sdp, ChiakiCodec 
 	for(int pt : payloads)
 	{
 		const QByteArray profile = profiles.value(pt);
-		if(codec == CHIAKI_CODEC_H264 && !profile.contains("packetization-mode=1"))
+		if(h264 && !profile.contains("packetization-mode=1"))
 			continue;
 		const QByteArray lower = profile.toLower();
 		int score = 0;
@@ -100,13 +140,26 @@ LanShareServer::LanShareServer(ChiakiCodec streamCodec, QObject *parent)
 {
 	keyframeTimer.setInterval(1000);
 	connect(&keyframeTimer, &QTimer::timeout, this, &LanShareServer::RequestVideoKeyframe);
+	audioEncoder = std::make_unique<LanAudioEncoder>(
+		[this](const uint8_t *data, size_t size, uint32_t timestamp) { PublishEncodedAudio(data, size, timestamp); });
+	adaptive = std::make_unique<LanVideoAdaptive>(
+		[this](const QByteArray &sample) { PublishEncodedVideoSample(reinterpret_cast<const uint8_t *>(sample.constData()), sample.size(), CHIAKI_CODEC_H264, true); },
+		[this] { QMetaObject::invokeMethod(this, [this] {
+			const qint64 now = QDateTime::currentMSecsSinceEpoch();
+			if(now - lastKeyframeRequestMs >= 1000) { lastKeyframeRequestMs = now; emit VideoKeyframeRequested(); }
+		}, Qt::QueuedConnection); },
+		[this] { QMetaObject::invokeMethod(this, [this] { OnVideoEncoderFailed(false); }, Qt::QueuedConnection); });
+	vp8Adaptive = std::make_unique<LanVideoAdaptive>(
+		[this](const QByteArray &sample) { PublishEncodedVp8Sample(sample); },
+		[this] { QMetaObject::invokeMethod(this, [this] { RequestVideoKeyframe(); }, Qt::QueuedConnection); },
+		[this] { QMetaObject::invokeMethod(this, [this] { OnVideoEncoderFailed(true); }, Qt::QueuedConnection); }, true);
 
-	connect(&httpServer, &QTcpServer::newConnection, this, [this]() {
-		while(QTcpSocket *socket = httpServer.nextPendingConnection())
+	auto acceptConnections = [this](QTcpServer *listener) {
+		while(QTcpSocket *socket = listener->nextPendingConnection())
 		{
 			socket->setReadBufferSize(64 * 1024);
 			connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
-			connect(socket, &QTcpSocket::readyRead, socket, [this, socket]() {
+			auto processRequest = [this, socket]() {
 				const QByteArray header = socket->peek(16385);
 				if(!header.contains("\r\n\r\n"))
 				{
@@ -138,14 +191,15 @@ LanShareServer::LanShareServer(ChiakiCodec streamCodec, QObject *parent)
 					return;
 				}
 
-				if(!firstLine.startsWith("GET / HTTP/"))
+				const bool inputScript = firstLine.startsWith("GET /input.js HTTP/");
+				if(!firstLine.startsWith("GET / HTTP/") && !inputScript)
 				{
 					socket->write("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
 					socket->disconnectFromHost();
 					return;
 				}
 
-				QFile pageFile(":/lan_share/viewer.html");
+				QFile pageFile(inputScript ? ":/lan_share/input.js" : ":/lan_share/viewer.html");
 				if(!pageFile.open(QIODevice::ReadOnly))
 				{
 					socket->write("HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
@@ -154,17 +208,28 @@ LanShareServer::LanShareServer(ChiakiCodec streamCodec, QObject *parent)
 				}
 				QByteArray page = pageFile.readAll();
 				page.replace("__VIDEO_CODEC__", codec == CHIAKI_CODEC_H264 ? "H264" : "H265");
-				QByteArray response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ";
+				QByteArray response = "HTTP/1.1 200 OK\r\nContent-Type: ";
+				response += inputScript ? "application/javascript; charset=utf-8" : "text/html; charset=utf-8";
+				response += "\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ";
 				response += QByteArray::number(page.size()) + "\r\n\r\n" + page;
 				socket->write(response);
 				socket->disconnectFromHost();
-			});
+			};
+			connect(socket, &QTcpSocket::readyRead, socket, processRequest);
+			if(socket->bytesAvailable() > 0) processRequest();
 		}
-	});
+	};
+	connect(&httpServer, &QTcpServer::newConnection, this, [this, acceptConnections] { acceptConnections(&httpServer); });
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0) && !defined(QT_NO_SSL)
+	connect(&httpsServer, &QTcpServer::pendingConnectionAvailable, this, [this, acceptConnections] { acceptConnections(&httpsServer); });
+#endif
 }
 
 LanShareServer::~LanShareServer()
 {
+	audioEncoder.reset();
+	vp8Adaptive.reset();
+	adaptive.reset();
 	Stop();
 }
 
@@ -245,6 +310,30 @@ bool LanShareServer::Start(QString *error)
 	url = httpServer.serverPort() == 80
 		? QStringLiteral("http://%1").arg(shareAddress)
 		: QStringLiteral("http://%1:%2").arg(shareAddress).arg(httpServer.serverPort());
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0) && !defined(QT_NO_SSL)
+	const QDir appDir(QCoreApplication::applicationDirPath());
+	QFile certFile(appDir.filePath(QStringLiteral("lan-share-cert.pem")));
+	QFile keyFile(appDir.filePath(QStringLiteral("lan-share-key.pem")));
+	if(certFile.exists() || keyFile.exists())
+	{
+		if(certFile.open(QIODevice::ReadOnly) && keyFile.open(QIODevice::ReadOnly))
+		{
+			const QSslCertificate cert(certFile.readAll(), QSsl::Pem);
+			const QSslKey key(keyFile.readAll(), QSsl::Rsa, QSsl::Pem, QSsl::PrivateKey);
+			if(!cert.isNull() && !key.isNull())
+			{
+				QSslConfiguration config = QSslConfiguration::defaultConfiguration();
+				config.setLocalCertificate(cert);
+				config.setPrivateKey(key);
+				config.setPeerVerifyMode(QSslSocket::VerifyNone);
+				httpsServer.setSslConfiguration(config);
+				if(httpsServer.listen(QHostAddress::AnyIPv4, LAN_SHARE_HTTPS_PORT))
+					url = QStringLiteral("https://%1:%2").arg(shareAddress).arg(httpsServer.serverPort());
+			}
+		}
+		if(!httpsServer.isListening()) qWarning() << "LAN HTTPS could not start; check certificate, key and port 8443";
+	}
+#endif
 	return true;
 }
 
@@ -255,6 +344,28 @@ static void DisposeLanObjects(int ws, int pc)
 	if(ws >= 0) { rtcClose(ws); rtcDelete(ws); }
 }
 
+void LanShareServer::OnVideoEncoderFailed(bool vp8)
+{
+	QList<int> peers;
+	{
+		QMutexLocker locker(&rtcMutex);
+		if(!vp8) { videoVps.clear(); videoSps.clear(); videoPps.clear(); }
+		for(auto it = viewers.begin(); it != viewers.end(); ++it)
+		{
+			if(it->pc < 0 || !it->transcoded || it->vp8 != vp8) continue;
+			peers.append(it->pc);
+			it->pc = it->track = it->audioTrack = it->channel = -1;
+			it->needsKeyframe = true;
+			if(controllerWebSocket == it.key()) ReleaseControlLocked();
+			SendSignalLocked(it.key(), QJsonObject{{QStringLiteral("type"), QStringLiteral("stream_error")},
+				{QStringLiteral("message"), vp8 ? tr("VP8 encoding failed") : tr("H.264 encoding failed")}});
+		}
+		BroadcastControlStateLocked();
+	}
+	for(int pc : peers) DisposeLanObjects(-1, pc);
+	RequestVideoKeyframe();
+}
+
 void LanShareServer::Stop()
 {
 	QList<int> sockets, peers;
@@ -263,6 +374,9 @@ void LanShareServer::Stop()
 		QMutexLocker locker(&rtcMutex);
 		if(instance.load() == this) instance.store(nullptr);
 		httpServer.close();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0) && !defined(QT_NO_SSL)
+		httpsServer.close();
+#endif
 		wsServer = webSocketServer;
 		webSocketServer = -1;
 		for(auto it = viewers.cbegin(); it != viewers.cend(); ++it)
@@ -275,6 +389,9 @@ void LanShareServer::Stop()
 		sessionActive = false;
 	}
 	keyframeTimer.stop();
+	if(adaptive) adaptive->Reset();
+	if(vp8Adaptive) vp8Adaptive->Reset();
+	if(audioEncoder) audioEncoder->Reset();
 	for(int pc : peers) DisposeLanObjects(-1, pc);
 	for(int ws : sockets) DisposeLanObjects(ws, -1);
 	if(wsServer >= 0) rtcDeleteWebSocketServer(wsServer);
@@ -299,13 +416,17 @@ void LanShareServer::SendSignalLocked(int ws, const QJsonObject &message)
 
 void LanShareServer::BroadcastControlStateLocked()
 {
-	const int count = viewers.size();
+	int count = 0;
+	for(const auto &viewer : viewers) if(!viewer.name.isEmpty()) ++count;
+	const QString ownerName = controllerWebSocket >= 0 ? viewers.value(controllerWebSocket).name : QString();
 	for(auto it = viewers.cbegin(); it != viewers.cend(); ++it)
 	{
+		if(it->name.isEmpty()) continue;
 		SendSignalLocked(it.key(), QJsonObject{
 			{QStringLiteral("type"), QStringLiteral("control_state")},
 			{QStringLiteral("hasControl"), controllerWebSocket == it.key()},
 			{QStringLiteral("hasOwner"), controllerWebSocket >= 0},
+			{QStringLiteral("ownerName"), ownerName},
 			{QStringLiteral("generation"), controllerWebSocket == it.key() ? controlGeneration : 0},
 			{QStringLiteral("viewers"), count}});
 	}
@@ -322,7 +443,8 @@ void LanShareServer::SendAppMessage(const QJsonObject &message, int ws)
 {
 	QMutexLocker locker(&rtcMutex);
 	if(ws >= 0) SendSignalLocked(ws, message);
-	else for(auto it = viewers.cbegin(); it != viewers.cend(); ++it) SendSignalLocked(it.key(), message);
+	else for(auto it = viewers.cbegin(); it != viewers.cend(); ++it)
+		if(!it->name.isEmpty()) SendSignalLocked(it.key(), message);
 }
 
 void LanShareServer::SetSessionActive(bool active, ChiakiCodec streamCodec)
@@ -339,21 +461,34 @@ void LanShareServer::ApplySessionActive(bool active, ChiakiCodec streamCodec)
 	{
 		QMutexLocker locker(&rtcMutex);
 		if(sessionActive == active && codec == streamCodec) return;
-		if(codec != streamCodec || !active)
+		const bool codecChanged = codec != streamCodec;
+		if(codecChanged || !active)
 		{
 			videoVps.clear(); videoSps.clear(); videoPps.clear();
 		}
 		codec = streamCodec;
 		sessionActive = active;
+		// The console may send its profile header before the connected event.
+		if(adaptive && (!active || codecChanged)) adaptive->Reset();
+	if(vp8Adaptive && (!active || codecChanged)) vp8Adaptive->Reset();
+		if(!active) {
+			if(audioEncoder) audioEncoder->Reset();
+			audioChannels = audioRate = 0;
+		}
+		qualityLevel = badSamples = goodSamples = 0;
+		lastQualityEvaluationMs = lastQualityChangeMs = 0;
+		if(adaptive) adaptive->SetHeight(qualityHeights[0]);
+	if(vp8Adaptive) vp8Adaptive->SetHeight(qualityHeights[0]);
+		if(audioEncoder) audioEncoder->SetBitrate(audioBitrates[0]);
 		for(auto it = viewers.begin(); it != viewers.end(); ++it)
 		{
 			if(!active && it->pc >= 0)
 			{
 				peers.append(it->pc);
-				it->pc = it->track = it->channel = -1;
+				it->pc = it->track = it->audioTrack = it->channel = -1;
 			}
 			it->needsKeyframe = true;
-			SendSignalLocked(it.key(), QJsonObject{
+			if(!it->name.isEmpty()) SendSignalLocked(it.key(), QJsonObject{
 					{QStringLiteral("type"), active ? QStringLiteral("ready") : QStringLiteral("status")},
 					{QStringLiteral("message"), active ? QStringLiteral("Console connected") : QStringLiteral("No console session connected")}});
 		}
@@ -376,7 +511,65 @@ static size_t FindNalStart(const uint8_t *data, size_t size, size_t from, size_t
 	return size;
 }
 
+void LanShareServer::SetAudioFormat(unsigned int channels, unsigned int rate)
+{
+	QMutexLocker locker(&rtcMutex);
+	if(audioChannels == channels && audioRate == rate) return;
+	audioChannels = channels; audioRate = rate;
+	if(audioEncoder) audioEncoder->Reset();
+}
+
+void LanShareServer::PublishAudioPcm(const int16_t *pcm, size_t frames)
+{
+	QMutexLocker locker(&rtcMutex);
+	if(!audioEncoder || !videoClock.isValid()) return;
+	bool enabled = false;
+	if(sessionActive) for(const auto &viewer : viewers)
+		if(viewer.audioTrack >= 0 && rtcIsOpen(viewer.audioTrack)) { enabled = true; break; }
+	const qint64 endTick = videoClock.nsecsElapsed() / 1000 * 48 / 1000;
+	audioEncoder->Submit(pcm, frames, audioChannels, audioRate, endTick, enabled);
+}
+
+void LanShareServer::PublishEncodedAudio(const uint8_t *data, size_t size, uint32_t timestamp)
+{
+	QMutexLocker locker(&rtcMutex);
+	if(!sessionActive || !data || !size) return;
+	for(const auto &viewer : viewers)
+	{
+		if(viewer.audioTrack < 0 || !rtcIsOpen(viewer.audioTrack)) continue;
+		if(rtcGetBufferedAmount(viewer.audioTrack) > 16384) continue;
+		rtcSetTrackRtpTimestamp(viewer.audioTrack, timestamp);
+		rtcSendMessage(viewer.audioTrack, reinterpret_cast<const char *>(data), static_cast<int>(size));
+	}
+}
+
+bool LanShareServer::CanAdaptVideo() const
+{
+	const bool hevc = chiaki_codec_is_h265(codec);
+	return (adaptive && adaptive->CanDecode(hevc)) || (vp8Adaptive && vp8Adaptive->CanDecode(hevc));
+}
+
 void LanShareServer::PublishVideoSample(const uint8_t *data, size_t size)
+{
+	if(!data || !size || size > static_cast<size_t>(std::numeric_limits<int>::max())) return;
+	ChiakiCodec sourceCodec;
+	bool passthrough;
+	{
+		QMutexLocker locker(&rtcMutex);
+		sourceCodec = codec;
+		const bool hevc = chiaki_codec_is_h265(codec);
+		bool h264Viewer = false, vp8Viewer = false;
+		if(sessionActive) for(const auto &viewer : viewers) if(viewer.track >= 0 && viewer.transcoded) {
+			if(viewer.vp8) vp8Viewer = true; else h264Viewer = true;
+		}
+		if(adaptive && adaptive->CanDecode(hevc)) adaptive->Submit(data, size, h264Viewer, hevc);
+		if(vp8Adaptive && vp8Adaptive->CanDecode(hevc)) vp8Adaptive->Submit(data, size, vp8Viewer, hevc);
+		passthrough = !adaptive || !adaptive->CanDecode(hevc);
+	}
+	if(passthrough) PublishEncodedVideoSample(data, size, sourceCodec, false);
+}
+
+void LanShareServer::PublishEncodedVideoSample(const uint8_t *data, size_t size, ChiakiCodec outputCodec, bool transcoded)
 {
 	if(!data || !size || size > static_cast<size_t>(std::numeric_limits<int>::max())) return;
 	QMutexLocker locker(&rtcMutex);
@@ -390,9 +583,9 @@ void LanShareServer::PublishVideoSample(const uint8_t *data, size_t size)
 		const size_t next = FindNalStart(data, size, payload + 1, &nextPrefix);
 		if(payload < next)
 		{
-			const unsigned type = codec == CHIAKI_CODEC_H264 ? data[payload] & 31 : (data[payload] >> 1) & 63;
+			const unsigned type = outputCodec == CHIAKI_CODEC_H264 ? data[payload] & 31 : (data[payload] >> 1) & 63;
 			QByteArray *parameter = nullptr;
-			if(codec == CHIAKI_CODEC_H264)
+			if(outputCodec == CHIAKI_CODEC_H264)
 			{
 				if(type == 7) parameter = &videoSps;
 				if(type == 8) parameter = &videoPps;
@@ -414,11 +607,20 @@ void LanShareServer::PublishVideoSample(const uint8_t *data, size_t size)
 		}
 		start = next; prefix = nextPrefix;
 	}
+	if(!sessionActive) return;
 
 	QByteArray accessUnit;
 	for(auto it = viewers.begin(); it != viewers.end(); ++it)
 	{
-		if(it->track < 0 || !rtcIsOpen(it->track)) continue;
+		if(it->vp8 || it->transcoded != transcoded || it->track < 0 || !rtcIsOpen(it->track)) continue;
+		if(rtcGetBufferedAmount(it->track) > 65536)
+		{
+			if(!it->needsKeyframe) {
+				it->needsKeyframe = true;
+				QMetaObject::invokeMethod(this, [this] { RequestVideoKeyframe(); }, Qt::QueuedConnection);
+			}
+			continue;
+		}
 		if(it->needsKeyframe && (!keyframe || videoSps.isEmpty() || videoPps.isEmpty())) continue;
 		uint32_t timestamp = 0;
 		if(rtcTransformSecondsToTimestamp(it->track, static_cast<double>(videoClock.nsecsElapsed()) / 1000000000.0, &timestamp) == RTC_ERR_SUCCESS)
@@ -435,6 +637,78 @@ void LanShareServer::PublishVideoSample(const uint8_t *data, size_t size)
 		}
 		else rtcSendMessage(it->track, reinterpret_cast<const char *>(data), static_cast<int>(size));
 	}
+}
+
+void LanShareServer::PublishEncodedVp8Sample(const QByteArray &sample)
+{
+	if(sample.isEmpty()) return;
+	const bool keyframe = !(static_cast<unsigned char>(sample[0]) & 1);
+	QMutexLocker locker(&rtcMutex);
+	if(!sessionActive) return;
+	for(auto it = viewers.begin(); it != viewers.end(); ++it)
+	{
+		if(!it->vp8 || it->track < 0 || !rtcIsOpen(it->track)) continue;
+		if(rtcGetBufferedAmount(it->track) > 65536) {
+			if(!it->needsKeyframe) {
+				it->needsKeyframe = true;
+				QMetaObject::invokeMethod(this, [this] { RequestVideoKeyframe(); }, Qt::QueuedConnection);
+			}
+			continue;
+		}
+		if(it->needsKeyframe && !keyframe) continue;
+		uint32_t timestamp = 0;
+		if(rtcTransformSecondsToTimestamp(it->track, static_cast<double>(videoClock.nsecsElapsed()) / 1000000000.0, &timestamp) == RTC_ERR_SUCCESS)
+			rtcSetTrackRtpTimestamp(it->track, timestamp);
+		if(rtcSendMessage(it->track, sample.constData(), sample.size()) == RTC_ERR_SUCCESS && keyframe) it->needsKeyframe = false;
+	}
+}
+
+void LanShareServer::HandleQualityLocked(int ws, const QJsonObject &message)
+{
+	if(!sessionActive) return;
+	auto it = viewers.find(ws);
+	if(it == viewers.end() || it->track < 0) return;
+	const double fps = message.value(QStringLiteral("fps")).toDouble(-1);
+	const double loss = message.value(QStringLiteral("loss")).toDouble(0);
+	const double jitter = message.value(QStringLiteral("jitter")).toDouble(0);
+	const double rtt = message.value(QStringLiteral("rtt")).toDouble(0);
+	if(fps < 0 || fps > 240 || loss < 0 || loss > 1 || jitter < 0 || rtt < 0) return;
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	it->statsMs = now;
+	it->poorQuality = fps < 26 || loss > 0.025 || jitter > 0.08 || rtt > 0.35;
+	it->severeQuality = fps < 15 || loss > 0.08 || jitter > 0.15 || rtt > 0.6;
+	// Evaluate once per interval, regardless of the number of viewers.
+	if(now - lastQualityEvaluationMs < 1800) return;
+	lastQualityEvaluationMs = now;
+	bool poor = false, severe = false;
+	for(const auto &viewer : viewers)
+		if(viewer.track >= 0 && now - viewer.statsMs < 8000) {
+			poor |= viewer.poorQuality;
+			severe |= viewer.severeQuality;
+		}
+	if(poor) { ++badSamples; goodSamples = 0; }
+	else { ++goodSamples; badSamples = 0; }
+	int next = qualityLevel;
+	if(severe && badSamples >= 2 && now - lastQualityChangeMs >= 4000 && qualityLevel < 4)
+		next = std::min(4, qualityLevel + 2);
+	else if(badSamples >= 3 && now - lastQualityChangeMs >= 6000 && qualityLevel < 4) next++;
+	if(goodSamples >= 15 && now - lastQualityChangeMs >= 30000 && qualityLevel > 0) next--;
+	if(next == qualityLevel) return;
+	qualityLevel = next;
+	badSamples = goodSamples = 0;
+	lastQualityChangeMs = now;
+	if(adaptive && adaptive->Available()) {
+		adaptive->SetHeight(qualityHeights[qualityLevel]);
+		adaptive->ForceKeyframe();
+	}
+	if(vp8Adaptive && vp8Adaptive->Available()) {
+		vp8Adaptive->SetHeight(qualityHeights[qualityLevel]);
+		vp8Adaptive->ForceKeyframe();
+	}
+	if(audioEncoder) audioEncoder->SetBitrate(audioBitrates[qualityLevel]);
+	for(auto viewer = viewers.cbegin(); viewer != viewers.cend(); ++viewer)
+		if(!viewer->name.isEmpty()) SendSignalLocked(viewer.key(), QJsonObject{{QStringLiteral("type"), QStringLiteral("quality_level")},
+			{QStringLiteral("height"), CanAdaptVideo() ? qualityHeights[qualityLevel] : 0}});
 }
 
 int LanShareServer::ViewerForPeerLocked(int pc) const
@@ -528,12 +802,41 @@ void LanShareServer::OnWebSocketMessage(int ws, const QByteArray &message)
 	if(it == viewers.end()) return;
 	if(type == QStringLiteral("hello"))
 	{
+		if(it->name.isEmpty())
+		{
+			static const QRegularExpression invalidCharacters(QStringLiteral("[\\p{Cc}\\p{Cf}\\p{Cs}]"));
+			const QString raw = object.value(QStringLiteral("name")).toString();
+			const QString name = raw.simplified().normalized(QString::NormalizationForm_C);
+			QString error;
+			if(name.isEmpty() || name.size() > 24 || raw.contains(invalidCharacters))
+				error = tr("Enter a name of up to 24 characters.");
+			else for(auto viewer = viewers.cbegin(); viewer != viewers.cend(); ++viewer)
+			{
+				if(viewer.key() != ws && viewer->name.compare(name, Qt::CaseInsensitive) == 0)
+				{
+					error = tr("That name is already in use. Choose another.");
+					break;
+				}
+			}
+			if(!error.isEmpty())
+			{
+				SendSignalLocked(ws, QJsonObject{{QStringLiteral("type"), QStringLiteral("join_error")},
+					{QStringLiteral("message"), error}});
+				return;
+			}
+			it->name = name;
+		}
 		SendSignalLocked(ws, QJsonObject{
 			{QStringLiteral("type"), sessionActive ? QStringLiteral("ready") : QStringLiteral("status")},
+			{QStringLiteral("name"), it->name},
 			{QStringLiteral("message"), sessionActive ? QStringLiteral("Connected") : QStringLiteral("No console session connected")}});
 		BroadcastControlStateLocked();
+		SendSignalLocked(ws, QJsonObject{{QStringLiteral("type"), QStringLiteral("quality_level")},
+			{QStringLiteral("height"), CanAdaptVideo() ? qualityHeights[qualityLevel] : 0}});
 		return;
 	}
+	if(it->name.isEmpty()) return;
+	if(type == QStringLiteral("quality")) { HandleQualityLocked(ws, object); return; }
 	if(type == QStringLiteral("take_control"))
 	{
 		if(controllerWebSocket != ws)
@@ -566,7 +869,7 @@ void LanShareServer::OnWebSocketMessage(int ws, const QByteArray &message)
 	if(type == QStringLiteral("restart_stream") && sessionActive)
 	{
 		const int pc = it->pc;
-		it->pc = it->track = it->channel = -1;
+		it->pc = it->track = it->audioTrack = it->channel = -1;
 		it->needsKeyframe = true;
 		if(controllerWebSocket == ws) emit ControllerInput(0, 0, 0, 0, 0, 0, 0);
 		SendSignalLocked(ws, QJsonObject{{QStringLiteral("type"), QStringLiteral("ready")}});
@@ -584,13 +887,16 @@ void LanShareServer::CreateViewerPeer(int ws, const QString &sdp)
 {
 	ChiakiCodec streamCodec;
 	QByteArray profilePrefix;
+	bool h264Ready, vp8Ready;
 	{
 		QMutexLocker locker(&rtcMutex);
 		auto it = viewers.find(ws);
 		if(it == viewers.end() || !sessionActive || it->pc >= 0) return;
 		streamCodec = codec;
-		if(streamCodec == CHIAKI_CODEC_H264 && videoSps.size() >= 8)
-			profilePrefix = videoSps.mid(5, 2).toHex();
+		h264Ready = adaptive && adaptive->CanDecode(chiaki_codec_is_h265(codec));
+		vp8Ready = vp8Adaptive && vp8Adaptive->CanDecode(chiaki_codec_is_h265(codec));
+		if(h264Ready) profilePrefix = "42e0";
+		else if(streamCodec == CHIAKI_CODEC_H264 && videoSps.size() >= 8) profilePrefix = videoSps.mid(5, 2).toHex();
 	}
 	auto fail = [this, ws](int pc, const QString &reason) {
 		{
@@ -598,7 +904,7 @@ void LanShareServer::CreateViewerPeer(int ws, const QString &sdp)
 			auto it = viewers.find(ws);
 			if(it != viewers.end() && it->pc == pc)
 			{
-				it->pc = it->track = it->channel = -1;
+				it->pc = it->track = it->audioTrack = it->channel = -1;
 				it->needsKeyframe = true;
 			}
 			SendSignalLocked(ws, QJsonObject{{QStringLiteral("type"), QStringLiteral("stream_error")},
@@ -606,7 +912,22 @@ void LanShareServer::CreateViewerPeer(int ws, const QString &sdp)
 		}
 		DisposeLanObjects(-1, pc);
 	};
-	const BrowserVideoOffer offer = ParseBrowserVideoOffer(sdp, streamCodec, profilePrefix);
+	BrowserVideoOffer offer;
+	bool vp8 = false, transcoded = false;
+	bool hevcTrack = false;
+	if(h264Ready || streamCodec == CHIAKI_CODEC_H264) {
+		offer = ParseBrowserVideoOffer(sdp, "H264/90000", true, profilePrefix);
+		transcoded = h264Ready;
+	}
+	if(offer.payloadType < 0 && vp8Ready) {
+		offer = ParseBrowserVideoOffer(sdp, "VP8/90000", false, {});
+		vp8 = transcoded = offer.payloadType >= 0;
+	}
+	if(offer.payloadType < 0 && !h264Ready && chiaki_codec_is_h265(streamCodec)) {
+		offer = ParseBrowserVideoOffer(sdp, "H265/90000", false, {});
+		transcoded = false;
+		hevcTrack = offer.payloadType >= 0;
+	}
 	if(offer.payloadType < 0)
 	{
 		fail(-1, tr("Browser offer has no compatible video codec"));
@@ -624,6 +945,8 @@ void LanShareServer::CreateViewerPeer(int ws, const QString &sdp)
 		}
 		it->pc = pc;
 		it->needsKeyframe = true;
+		it->vp8 = vp8;
+		it->transcoded = transcoded;
 	}
 	rtcSetUserPointer(pc, this);
 	rtcSetGatheringStateChangeCallback(pc, GatheringStateChanged);
@@ -632,7 +955,7 @@ void LanShareServer::CreateViewerPeer(int ws, const QString &sdp)
 
 	rtcTrackInit trackInit = {};
 	trackInit.direction = RTC_DIRECTION_SENDONLY;
-	trackInit.codec = streamCodec == CHIAKI_CODEC_H264 ? RTC_CODEC_H264 : RTC_CODEC_H265;
+	trackInit.codec = vp8 ? RTC_CODEC_VP8 : hevcTrack ? RTC_CODEC_H265 : RTC_CODEC_H264;
 	trackInit.payloadType = offer.payloadType;
 	trackInit.ssrc = QRandomGenerator::global()->generate();
 	trackInit.mid = offer.mid.constData();
@@ -658,12 +981,42 @@ void LanShareServer::CreateViewerPeer(int ws, const QString &sdp)
 	packetizer.clockRate = 90000;
 	packetizer.maxFragmentSize = 1200;
 	packetizer.nalSeparator = RTC_NAL_SEPARATOR_START_SEQUENCE;
-	if(streamCodec == CHIAKI_CODEC_H264) rtcSetH264Packetizer(track, &packetizer);
-	else rtcSetH265Packetizer(track, &packetizer);
+	const int packetizerResult = vp8 ? rtcSetVP8Packetizer(track, &packetizer) :
+		hevcTrack ? rtcSetH265Packetizer(track, &packetizer) : rtcSetH264Packetizer(track, &packetizer);
+	if(packetizerResult != RTC_ERR_SUCCESS) { fail(pc, tr("Could not initialize browser video")); return; }
 	rtcChainRtcpSrReporter(track);
-	rtcChainRtcpNackResponder(track, 512);
+	rtcChainRtcpNackResponder(track, 128);
 	rtcSetUserPointer(track, this);
 	rtcChainPliHandler(track, VideoPli);
+	const BrowserAudioOffer audioOffer = ParseBrowserAudioOffer(sdp);
+	if(audioOffer.payloadType >= 0)
+	{
+		rtcTrackInit audioInit = {};
+		audioInit.direction = RTC_DIRECTION_SENDONLY;
+		audioInit.codec = RTC_CODEC_OPUS;
+		audioInit.payloadType = audioOffer.payloadType;
+		audioInit.ssrc = QRandomGenerator::global()->generate();
+		audioInit.mid = audioOffer.mid.constData();
+		audioInit.name = "Chiaki audio";
+		audioInit.msid = "chiaki-lan";
+		audioInit.trackId = "chiaki-audio";
+		audioInit.profile = "minptime=10;useinbandfec=1;sprop-stereo=1";
+		const int audioTrack = rtcAddTrackEx(pc, &audioInit);
+		if(audioTrack < 0) { fail(pc, tr("Could not create the browser audio track")); return; }
+		rtcPacketizerInit audioPacketizer = {};
+		audioPacketizer.ssrc = audioInit.ssrc;
+		audioPacketizer.cname = "chiaki-lan-share";
+		audioPacketizer.payloadType = audioOffer.payloadType;
+		audioPacketizer.clockRate = 48000;
+		if(rtcSetOpusPacketizer(audioTrack, &audioPacketizer) != RTC_ERR_SUCCESS) {
+			fail(pc, tr("Could not initialize browser audio")); return;
+		}
+		rtcChainRtcpSrReporter(audioTrack);
+		QMutexLocker locker(&rtcMutex);
+		auto it = viewers.find(ws);
+		if(it == viewers.end() || it->pc != pc) { locker.unlock(); DisposeLanObjects(-1, pc); return; }
+		it->audioTrack = audioTrack;
+	}
 	if(sdp.isEmpty() || rtcSetRemoteDescription(pc, sdp.toUtf8().constData(), "offer") != RTC_ERR_SUCCESS)
 		fail(pc, tr("Could not accept the browser offer"));
 }
@@ -765,7 +1118,12 @@ void LanShareServer::RequestVideoKeyframe()
 	}
 	if(waiting && !keyframeTimer.isActive()) keyframeTimer.start();
 	if(!waiting) keyframeTimer.stop();
-	if(request) emit VideoKeyframeRequested();
+	if(request)
+	{
+		if(adaptive && adaptive->Available()) adaptive->ForceKeyframe();
+		if(vp8Adaptive && vp8Adaptive->Available()) vp8Adaptive->ForceKeyframe();
+		emit VideoKeyframeRequested();
+	}
 }
 
 void LanShareServer::OnPeerStateChanged(int pc, rtcState state)
@@ -777,7 +1135,7 @@ void LanShareServer::OnPeerStateChanged(int pc, rtcState state)
 		const int ws = ViewerForPeerLocked(pc);
 		if(ws < 0) return;
 		auto &viewer = viewers[ws];
-		viewer.pc = viewer.track = viewer.channel = -1;
+		viewer.pc = viewer.track = viewer.audioTrack = viewer.channel = -1;
 		viewer.needsKeyframe = true;
 		if(controllerWebSocket == ws) { ReleaseControlLocked(); BroadcastControlStateLocked(); }
 		SendSignalLocked(ws, QJsonObject{{QStringLiteral("type"), QStringLiteral("stream_error")},

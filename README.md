@@ -7,9 +7,15 @@ A modified [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng) client for PlaySt
 ### Browser streaming
 
 - Stream an active Chiaki Remote Play session to browsers on the local network using WebRTC.
+- Hear shared game audio through an Opus stream. Use **Enable sound** in the browser menu if autoplay is blocked.
 - Let multiple browsers watch the same session without opening additional Remote Play connections to the console.
 - Transfer control between viewers with **Get control**. The previous controller becomes a spectator and can keep watching.
-- Use touch controls or a browser-connected gamepad. The responsive layout adapts to smaller screens.
+- Enter a short name when joining. Every viewer sees who currently holds control.
+- Play with touch controls, a keyboard, or an Xbox, DualShock 4 or DualSense controller connected to the browser device. The responsive layout adapts to smaller screens.
+- On-screen controls appear when touching the screen or hovering the video with a mouse. Keyboard and gamepad input keep them hidden.
+- Rebind keyboard keys and configure nonstandard gamepads under **Input settings** in the browser menu.
+- Target 30 fps for browser video. When viewers report sustained poor playback or network conditions, the shared stream steps down from 720p to 144p as needed and gradually recovers.
+- Reduce video and audio bitrates together when connections weaken. Audio uses 20 ms Opus packets, and stale media is dropped to limit latency.
 - Open the browser menu for fullscreen, console selection, connection and disconnection controls.
 - Connect using the host PC's IP address without a pairing code.
 
@@ -33,7 +39,19 @@ The portable package includes `portable.txt` beside `chiaki.exe`. When the marke
 4. Open the LAN address shown in Chiaki on a browser connected to the same network.
 5. Select **Get control** to play from the browser. Other viewers can continue watching.
 
-The server tries port 80 first and falls back to 8080. For example, open `http://192.168.1.100` or `http://192.168.1.100:8080` using your host PC's address. If both ports are occupied, the server cannot start. Windows Firewall may ask for local network access.
+### Keyboard and gamepads
+
+Keyboard defaults use Space, E, Q and R for Cross, Circle, Square and Triangle. Arrow keys control the D-pad, WASD the left stick, and I/J/K/L the right stick. Keys 1/2 are L1/R1, 3/4 are L2/R2, Shift keys click the sticks, Enter is Options, Backspace is Share, Tab is the touchpad click and P is PS. Change these under **Input settings**.
+
+Browsers generally expose gamepads only in a secure context. For LAN devices, set up HTTPS on the host with PowerShell 7.2 or newer. From the portable folder, run `pwsh -File .\enable-lan-https.ps1 -Address 192.168.1.100` using the host address displayed in Chiaki. Restart Chiaki and open its new `https://` address on port 8443. Trust the generated `lan-share-root.cer` on each client using that device or browser's certificate settings. Verify the SHA-256 fingerprint printed by the script before trusting it. Firefox may require importing the root under Authorities. Keep `lan-share-key.pem` private and copy only the public root certificate to clients. Regenerate and trust a new root if the host IP changes.
+
+Press a controller button after opening the page to make it visible to the browser. Some browser or operating-system shortcuts reserve the PS/Guide button. Use the keyboard binding or the on-screen PS button if it is unavailable.
+
+The HTTP server tries port 80 first and falls back to 8080. For example, open `http://192.168.1.100` or `http://192.168.1.100:8080` using your host PC's address. Plain HTTP works for viewing and keyboard input but may not expose gamepads. If both ports are occupied, the server cannot start. Windows Firewall may ask for local network access.
+
+Adaptive browser video uses FFmpeg's `libx264` or `libopenh264` for H.264 and `libvpx` for VP8. Browsers without H.264 WebRTC support can use VP8. If a compatible encoder is unavailable, Chiaki can forward the console's encoded stream to a browser that supports it. The 30 fps target is best effort and depends on the console link, host CPU and viewer devices. All viewers share the same resolution.
+
+Browser audio is shared with every viewer and uses approximately 20–48 kbps per viewer, plus network overhead. Browsers may require a click to enable sound. Viewer names are display labels and are not authenticated.
 
 ## Network security
 
