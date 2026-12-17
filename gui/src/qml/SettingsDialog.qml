@@ -165,15 +165,40 @@ DialogView {
     }
 
     Item {
+        component SettingsTabButton: TabButton {
+            id: tab
+            font.pixelSize: 13
+            font.bold: checked
+            background: Rectangle {
+                radius: 8
+                color: tab.checked ? "#5b3673" : tab.hovered ? "#382b47" : "transparent"
+                border.color: tab.checked ? "#a16ac1" : "transparent"
+            }
+            contentItem: Label {
+                text: tab.text
+                font: tab.font
+                color: tab.checked ? "#f7efff" : "#c7b8d4"
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+        }
         TabBar {
             id: bar
+            spacing: 3
+            padding: 5
+            background: Rectangle {
+                radius: 10
+                color: "#2a2336"
+                border.color: "#51405f"
+            }
             anchors {
                 top: parent.top
                 left: parent.left
                 right: parent.right
                 topMargin: 5
             }
-            TabButton {
+            SettingsTabButton {
                 id: general
                 text: qsTr("General")
                 focusPolicy: Qt.NoFocus
@@ -191,7 +216,7 @@ DialogView {
                 }
             }
 
-            TabButton {
+            SettingsTabButton {
                 id: video
                 text: qsTr("Video")
                 focusPolicy: Qt.NoFocus
@@ -221,7 +246,7 @@ DialogView {
                 }
             }
 
-            TabButton {
+            SettingsTabButton {
                 id: stream
                 text: qsTr("Stream")
                 focusPolicy: Qt.NoFocus
@@ -251,7 +276,7 @@ DialogView {
                 }
             }
 
-            TabButton {
+            SettingsTabButton {
                 text: qsTr("Audio/Wifi")
                 id: audio
                 focusPolicy: Qt.NoFocus
@@ -281,7 +306,7 @@ DialogView {
                 }
             }
 
-            TabButton {
+            SettingsTabButton {
                 text: qsTr("Consoles")
                 id: consoles
                 focusPolicy: Qt.NoFocus
@@ -311,7 +336,7 @@ DialogView {
                 }
             }
 
-            TabButton {
+            SettingsTabButton {
                 text: qsTr("Keys")
                 id: keys
                 focusPolicy: Qt.NoFocus
@@ -341,7 +366,7 @@ DialogView {
                 }
             }
 
-            TabButton {
+            SettingsTabButton {
                 text: qsTr("Controllers")
                 id: controllers
                 focusPolicy: Qt.NoFocus
@@ -371,7 +396,7 @@ DialogView {
                 }
             }
 
-            TabButton {
+            SettingsTabButton {
                 text: qsTr("Remote")
                 id: remote
                 focusPolicy: Qt.NoFocus
@@ -401,7 +426,7 @@ DialogView {
                 }
             }
 
-            TabButton {
+            SettingsTabButton {
                 text: qsTr("Config")
                 id: config
                 focusPolicy: Qt.NoFocus

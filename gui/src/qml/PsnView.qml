@@ -11,7 +11,19 @@ Rectangle {
     property bool textVisible: true
     property bool registOnly: false
     property list<Item> restoreFocusItems
-    color: "black"
+    gradient: Gradient {
+        GradientStop { position: 0; color: "#211a2b" }
+        GradientStop { position: 1; color: "#111019" }
+    }
+
+    Rectangle {
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 32, 560)
+        height: Math.min(parent.height - 32, 320)
+        radius: 18
+        color: "#2b2238"
+        border.color: "#6d4a88"
+    }
 
     StackView.onActivated: infoLabel.visible = false
 
@@ -55,6 +67,11 @@ Rectangle {
     Label {
         id: infoLabel
         anchors.centerIn: parent
+        width: Math.min(parent.width - 64, 500)
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.WordWrap
+        font.pixelSize: 17
+        color: "#f0dfff"
         opacity: textVisible ? 1.0: 0.0
         visible: opacity
         text: qsTr("Establishing connection with console over PSN ...")
@@ -71,9 +88,12 @@ Rectangle {
 
         BusyIndicator {
             id: spinner
-            anchors.centerIn: parent
+            anchors.top: parent.top
+            anchors.topMargin: 28
+            anchors.horizontalCenter: parent.horizontalCenter
             width: 70
             height: width
+            Material.accent: "#b577d9"
         }
 
         Label {
@@ -85,6 +105,7 @@ Rectangle {
             }
             opacity: (textVisible && !cancelling) ? 1.0: 0.0
             visible: opacity
+            color: "#cbb5dd"
             text: {
                 var typeString = registOnly ? qsTr("automatic registration") : qsTr("remote connection via PSN")
                 qsTr("Press %1 to cancel %2").arg(Chiaki.controllers.length ? (root.controllerButton("circle").includes("deck") ? "B" : "Circle") : "escape or right-click").arg(typeString)
@@ -98,6 +119,7 @@ Rectangle {
                 horizontalCenter: spinner.horizontalCenter
             }
             font.pixelSize: 24
+            color: "#f0dfff"
             visible: text
             onVisibleChanged: {
                 if (visible) {
@@ -117,6 +139,7 @@ Rectangle {
                 horizontalCenter: errorTitleLabel.horizontalCenter
                 topMargin: 10
             }
+            color: "#d7bfeb"
         }
     }
 

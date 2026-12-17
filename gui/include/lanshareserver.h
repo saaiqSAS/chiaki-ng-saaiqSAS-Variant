@@ -3,6 +3,7 @@
 #define CHIAKI_LAN_SHARE_SERVER_H
 
 #include <QObject>
+#include <lanvideoadaptive.h>
 #include <QMutex>
 #include <QJsonObject>
 #include <QByteArray>
@@ -20,7 +21,6 @@
 #include <rtc/rtc.h>
 #include <atomic>
 
-class LanVideoAdaptive;
 class LanAudioEncoder;
 class LanShareServer : public QObject
 {
@@ -56,9 +56,19 @@ private:
 		bool transcoded = false;
 		bool needsKeyframe = true;
 		qint64 lastInputMs = 0;
+		quint32 lastSequence = 0;
+		bool hasSequence = false, inputActive = false;
+		QByteArray lastState;
+		qint64 tokenTime = 0;
+		int inputTokens = 16;
+		int level = -1, desired = 0, limit = 0;
+		int good = 0, bad = 0;
+		qint64 changedMs = 0;
+		double minRtt = 0;
+		bool audioEnabled = true;
+		int lastEncoder = -1;
+		qint64 reportMs = 0;
 		qint64 statsMs = 0;
-		bool poorQuality = false;
-		bool severeQuality = false;
 	};
 	static void WebSocketClient(int server, int ws, void *ptr);
 	static void WebSocketMessage(int ws, const char *message, int size, void *ptr);
@@ -78,8 +88,9 @@ private:
 	void OnDataChannelMessage(int dc, const char *message, int size);
 	void OnPeerStateChanged(int pc, rtcState state);
 	void ApplySessionActive(bool active, ChiakiCodec streamCodec);
-	void PublishEncodedVideoSample(const uint8_t *data, size_t size, ChiakiCodec outputCodec, bool transcoded);
-	void PublishEncodedVp8Sample(const QByteArray &sample);
+	void PublishPassthrough(const uint8_t *data, size_t size, ChiakiCodec outputCodec);
+	void PublishAdaptive(const LanVideoAdaptive::Packet &packet);
+	void CheckInputTimeout();
 	bool CanAdaptVideo() const;
 	void OnVideoEncoderFailed(bool vp8);
 	void PublishEncodedAudio(const uint8_t *data, size_t size, uint32_t timestamp);
@@ -99,11 +110,11 @@ private:
 	QSslServer httpsServer;
 #endif
 	std::unique_ptr<LanVideoAdaptive> adaptive;
-	std::unique_ptr<LanVideoAdaptive> vp8Adaptive;
 	std::unique_ptr<LanAudioEncoder> audioEncoder;
 	unsigned int audioChannels = 0, audioRate = 0;
-	int qualityLevel = 0, badSamples = 0, goodSamples = 0;
-	qint64 lastQualityEvaluationMs = 0, lastQualityChangeMs = 0;
+	QTimer inputTimer;
+	qint64 lastIdrMs = -1000;
+	qint64 layerRefresh[2 * LanVideoAdaptive::Levels]{};
 	QString url, shareAddress;
 	ChiakiCodec codec;
 	QByteArray videoVps, videoSps, videoPps;
@@ -114,7 +125,7 @@ private:
 	QMutex rtcMutex;
 	QElapsedTimer videoClock;
 	QTimer keyframeTimer;
-	qint64 lastKeyframeRequestMs = 0;
+	unsigned activeLayers = 0;
 	qint64 controlGeneration = 0;
 	static std::atomic<LanShareServer *> instance;
 };

@@ -14,7 +14,7 @@ A modified [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng) client for PlaySt
 - Play with touch controls, a keyboard, or an Xbox, DualShock 4 or DualSense controller connected to the browser device. The responsive layout adapts to smaller screens.
 - On-screen controls appear when touching the screen or hovering the video with a mouse. Keyboard and gamepad input keep them hidden.
 - Rebind keyboard keys and configure nonstandard gamepads under **Input settings** in the browser menu.
-- Target 30 fps for browser video. When viewers report sustained poor playback or network conditions, the shared stream steps down from 720p to 144p as needed and gradually recovers.
+- Target 30 fps for browser video. Each viewer adapts independently from 720p down to 144p. Choose a lower **Video limit** in the menu to save bandwidth.
 - Reduce video and audio bitrates together when connections weaken. Audio uses 20 ms Opus packets, and stale media is dropped to limit latency.
 - Open the browser menu for fullscreen, console selection, connection and disconnection controls.
 - Connect using the host PC's IP address without a pairing code.
@@ -37,7 +37,13 @@ The portable package includes `portable.txt` beside `chiaki.exe`. When the marke
 2. Launch `chiaki.exe`.
 3. Register your PlayStation and start Remote Play as usual.
 4. Open the LAN address shown in Chiaki on a browser connected to the same network.
-5. Select **Get control** to play from the browser. Other viewers can continue watching.
+5. Enter a display name and select **Get control** to play. Other viewers can continue watching.
+
+### Playing over Tailscale
+
+Use a trusted tailnet and restrict access to the intended players. Run `tailscale ip -4` on the host and open that address in the browser with the same scheme and port as the LAN link. For HTTPS, the certificate must cover the Tailscale address. Check [Tailscale connection types](https://tailscale.com/docs/reference/connection-types) with `tailscale ping <host-address>` from each viewer. A direct route usually gives the lowest delay. Never expose the sharing port to the public internet.
+
+Start with **Auto**. The browser menu shows frame rate, media bitrate, round-trip time (RTT), video jitter buffer delay, packet loss and the host's latest processing time. These numbers describe different parts of playback. A steady high RTT mostly reflects the route. If the buffer or packet loss rises, try a 540p or 360p limit. Muting sound in the menu stops outgoing audio to that viewer. If a network interruption leaves playback behind, **Resync stream** briefly reconnects just that browser to clear its buffers.
 
 ### Keyboard and gamepads
 
@@ -49,9 +55,9 @@ Press a controller button after opening the page to make it visible to the brows
 
 The HTTP server tries port 80 first and falls back to 8080. For example, open `http://192.168.1.100` or `http://192.168.1.100:8080` using your host PC's address. Plain HTTP works for viewing and keyboard input but may not expose gamepads. If both ports are occupied, the server cannot start. Windows Firewall may ask for local network access.
 
-Adaptive browser video uses FFmpeg's `libx264` or `libopenh264` for H.264 and `libvpx` for VP8. Browsers without H.264 WebRTC support can use VP8. If a compatible encoder is unavailable, Chiaki can forward the console's encoded stream to a browser that supports it. The 30 fps target is best effort and depends on the console link, host CPU and viewer devices. All viewers share the same resolution.
+Adaptive video tries Intel Quick Sync at 540p and above for H.264, with FFmpeg's `libx264` or `libopenh264` as the CPU fallback. Set `CHIAKI_LAN_ENCODER=software` before launching Chiaki to force CPU encoding. VP8 uses `libvpx`. Browsers without H.264 WebRTC support can use VP8. If a compatible encoder is unavailable, Chiaki can forward the console's encoded stream to a browser that supports it. The 30 fps target is best effort and depends on the console link, host CPU and viewer devices. The host decodes the source once for browser streaming and shares each active codec and resolution across viewers.
 
-Browser audio is shared with every viewer and uses approximately 20–48 kbps per viewer, plus network overhead. Browsers may require a click to enable sound. Viewer names are display labels and are not authenticated.
+Browser audio is shared with every viewer and uses approximately 20–40 kbps per viewer, plus network overhead. Browsers may require a click to enable sound. Viewer names are display labels and are not authenticated.
 
 ## Network security
 

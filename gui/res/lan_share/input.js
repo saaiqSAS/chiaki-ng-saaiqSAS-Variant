@@ -55,6 +55,7 @@
   function create(isActive) {
     const keys=Object.assign(defaults(),read('chiaki.keys.v1',{}));
     const held=new Set();
+    let cachedId='', cachedMapping=null;
     const panel=document.getElementById('inputPanel'), enabled=document.getElementById('keyboardEnabled');
     const keyList=document.getElementById('keyBindings'), padSelect=document.getElementById('padSelect');
     const padStatus=document.getElementById('padStatus'), configure=document.getElementById('configurePad');
@@ -159,6 +160,7 @@
       advanceWizard(pad,label);
     }
     function poll() {
+      if(!panel.hidden || wizard) cachedId=null;
       const pads=getPads();
       const list=JSON.stringify(pads.map(p=>[p.index,p.id]));
       if(list!==lastList) {
@@ -172,11 +174,13 @@
         if(wizard && !pads.some(p=>p.index===wizard.padIndex && p.id===wizard.id)) { wizard=null; skipPad.hidden=true; wizardText.textContent='Controller disconnected.'; }
       }
       const pad=pads.find(p=>String(p.index)===selected);
-      configure.disabled=resetPad.disabled=!pad;
-      if(!window.isSecureContext) padStatus.textContent='Gamepads require HTTPS or localhost. See LAN HTTPS setup.';
-      else if(!navigator.getGamepads) padStatus.textContent='This browser does not expose the Gamepad API.';
-      else if(!pad) padStatus.textContent='Connect a controller and press a button to detect it.';
-      else padStatus.textContent=pad.mapping==='standard' ? 'Standard controller detected.' : 'Custom mapping required unless configured.';
+      if(configure.disabled!==!pad) configure.disabled=resetPad.disabled=!pad;
+      let status;
+      if(!window.isSecureContext) status='Gamepads require HTTPS or localhost. See LAN HTTPS setup.';
+      else if(!navigator.getGamepads) status='This browser does not expose the Gamepad API.';
+      else if(!pad) status='Connect a controller and press a button to detect it.';
+      else status=pad.mapping==='standard' ? 'Standard controller detected.' : 'Custom mapping required unless configured.';
+      if(padStatus.textContent!==status) padStatus.textContent=status;
       if(pad && wizard) configureStep(pad);
       const result=empty();
       if(!isActive()) { held.clear(); return result; }
@@ -187,7 +191,8 @@
         axes.forEach(([id])=>{result[id]=((down(id+'+')?1:0)-(down(id+'-')?1:0))*32767;});
       }
       if(pad && !wizard) {
-        const custom=read('chiaki.pad.v1.'+pad.id,null);
+        if(cachedId!==pad.id) { cachedMapping=read('chiaki.pad.v1.'+pad.id,null); cachedId=pad.id; }
+        const custom=cachedMapping;
         const mapping=custom || (pad.mapping==='standard' ? standard : null);
         if(mapping) {
           const p=mapPad(pad,mapping); result.buttons|=p.buttons;

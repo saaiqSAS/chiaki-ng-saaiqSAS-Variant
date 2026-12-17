@@ -33,15 +33,27 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: con
 #toolbarToggle:hover, #toolbarToggle:focus-visible, #toolbarToggle[aria-expanded=true] { opacity: 1; }
 #toolbar {
   width: min(510px, calc(100vw - 64px)); padding: 12px;
-  border: 1px solid #ffffff33; border-radius: 12px; background: #101827ed;
+  border: 1px solid #8f5cbb88; border-radius: 14px; background: #1b1428f2;
+  box-shadow: 0 16px 40px #0009;
   max-height: calc(100dvh - 20px); overflow: auto; touch-action: pan-y;
 }
-.toolbarTitle { margin: 0 0 5px; font-size: 16px; font-weight: 650; }
+.toolbarTitle { margin: 0; font-size: 16px; font-weight: 700; color: #f3e8ff; }
+.menuHeader { display: grid; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid #8f5cbb55; }
+.menuHeading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.menuSection { padding: 12px 0; border-bottom: 1px solid #8f5cbb44; }
+.menuSection:last-child { border-bottom: 0; padding-bottom: 0; }
+.menuSection h2 { margin: 0 0 8px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: #c9a9e4; }
+#qualityStatus, #streamStats, #hostStats { display: block; font-size: 13px; color: #c3cee0; margin: 4px 0; }
+.qualityControl { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 10px 0 0; font-size: 14px; }
+#qualityLimit, #padSelect { min-width: 0; padding: 7px; font: inherit; border: 1px solid #8f5cbb88; border-radius: 7px; background: #2b203b; color: #fff; }
 .toolbarActions { display: flex; flex-wrap: wrap; gap: 6px; }
-#toolbar button { padding: 8px 11px; font: inherit; font-size: 14px; cursor: pointer; }
+#toolbar button { padding: 8px 11px; font: inherit; font-size: 14px; cursor: pointer; border-color: #8f5cbb88; }
+#toolbar button:hover, #toolbar button:focus-visible { background: #68418699; border-color: #c59aeb; }
+#toolbar button:focus-visible, #joinName:focus-visible, #joinButton:focus-visible, #qualityLimit:focus-visible { outline: 2px solid #d9b6f5; outline-offset: 2px; }
+#controlButton, #joinButton { background: #6d3e91; border-color: #b778d9; }
 #toolbar button:disabled { opacity: .5; cursor: default; }
-#status { display: block; margin: 0 0 9px; color: #d8e3f5; font-size: 13px; }
-#appPanel { margin-top: 12px; padding-top: 12px; border-top: 1px solid #ffffff33; }
+#status { display: block; color: #d8c9e5; font-size: 13px; }
+#appPanel { margin-top: 12px; padding-top: 12px; border-top: 1px solid #8f5cbb55; }
 #appPanel h2 { margin: 0 0 8px; font-size: 18px; }
 #appPanel button { margin: 3px 0; }
 #hostList { display: grid; gap: 4px; }
@@ -101,25 +113,26 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: con
 body.spectator .controls, body.panel-open .controls { display: none; }
 
 #controlOwner {
-  position: fixed; z-index: 14; top: max(10px, env(safe-area-inset-top)); right: max(10px, env(safe-area-inset-right));
-  max-width: min(42vw, 260px); padding: 6px 10px; border: 1px solid #ffffff44; border-radius: 10px;
-  background: #101827c9; color: #e2eafa; font-size: 13px; pointer-events: none;
+  display: inline-block; max-width: 100%; padding: 5px 9px; border: 1px solid #a476ca88; border-radius: 8px;
+  background: #51336a99; color: #f3e8ff; font-size: 13px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 #joinOverlay {
   position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 16px;
-  background: #080d17db; overflow: auto; touch-action: pan-y;
+  background: #120d1cde; overflow: auto; touch-action: pan-y;
 }
 #joinForm {
-  width: min(360px, 100%); padding: 20px; border: 1px solid #ffffff33; border-radius: 14px; background: #101827;
-  display: grid; gap: 10px;
+  width: min(380px, 100%); padding: 24px; border: 1px solid #9c68c688; border-radius: 18px;
+  background: linear-gradient(145deg, #342342, #1b1428); box-shadow: 0 24px 70px #0009;
+  display: grid; gap: 12px;
 }
 #joinForm h1, #joinForm p { margin: 0; }
-#joinForm h1 { font-size: 21px; }
-#joinForm p { font-size: 14px; color: #c3cee0; }
-#joinName, #joinButton { font: inherit; padding: 10px; border: 1px solid #ffffff55; border-radius: 8px; }
-#joinName { width: 100%; background: #080d17; color: white; }
-#joinButton { background: #275c9e; color: white; cursor: pointer; }
+#joinForm h1 { font-size: 23px; color: #f3e8ff; }
+#joinForm p { font-size: 14px; color: #d2c1df; }
+#joinForm label { font-size: 13px; font-weight: 650; color: #e5d0f4; }
+#joinName, #joinButton { font: inherit; padding: 11px 12px; border: 1px solid #9c68c688; border-radius: 9px; }
+#joinName { width: 100%; background: #21182e; color: white; }
+#joinButton { color: white; cursor: pointer; font-weight: 700; }
 #joinError { color: #ffbfad; min-height: 1em; }
 
 @media (max-width: 700px), (max-height: 540px), (pointer: coarse) and (max-width: 1100px) {
@@ -186,7 +199,7 @@ body.spectator .controls, body.panel-open .controls { display: none; }
   }
 }
 
-#inputPanel { margin-top: 12px; padding-top: 12px; border-top: 1px solid #ffffff33; }
+#inputPanel { margin-top: 12px; padding-top: 12px; border-top: 1px solid #8f5cbb55; }
 #inputPanel h2, #inputPanel h3 { margin: 6px 0; }
 #inputPanel p { color: #c3cee0; font-size: 13px; }
 #keyBindings { display: grid; gap: 4px; max-height: 230px; overflow: auto; }
@@ -206,22 +219,45 @@ body.spectator .controls, body.panel-open .controls { display: none; }
     <p id="joinError" role="status" aria-live="polite"></p>
   </form>
 </div>
-<div id="controlOwner" role="status" aria-live="polite" hidden></div>
 <div id="browserMenu" inert>
   <button id="toolbarToggle" aria-label="Browser controls" aria-controls="toolbar" aria-expanded="false" title="Browser controls">☰</button>
   <div id="toolbar" hidden>
-    <div class="toolbarTitle">Chiaki-ng saaiqSAS Variant</div>
-    <span id="status" role="status">Connecting…</span>
-    <span id="qualityStatus" role="status">Adaptive video</span>
-    <div class="toolbarActions">
-      <button id="appToggle" aria-expanded="false">Chiaki controls</button>
-      <button id="inputToggle" aria-expanded="false">Input settings</button>
-      <button id="soundToggle">Mute sound</button>
-      <button id="controlButton" disabled>Get control</button>
-      <button id="fullscreen">⛶ Fullscreen</button>
-      <button id="retry" hidden>Reconnect browser</button>
-      <button id="retryVideo" hidden>Retry video</button>
+    <div class="menuHeader">
+      <div class="menuHeading"><div class="toolbarTitle">Chiaki-ng saaiqSAS Variant</div><span id="controlOwner" role="status" aria-live="polite" hidden></span></div>
+      <span id="status" role="status">Connecting…</span>
     </div>
+    <section class="menuSection" aria-label="Session controls">
+      <h2>Session</h2>
+      <div class="toolbarActions">
+        <button id="controlButton" disabled>Get control</button>
+        <button id="appToggle" aria-expanded="false">Chiaki controls</button>
+        <button id="inputToggle" aria-expanded="false">Input settings</button>
+      </div>
+    </section>
+    <section class="menuSection" aria-label="Playback controls">
+      <h2>Playback</h2>
+      <div class="toolbarActions">
+        <button id="soundToggle">Mute sound</button>
+        <button id="fullscreen">⛶ Fullscreen</button>
+        <button id="retry" hidden>Reconnect browser</button>
+        <button id="retryVideo" hidden>Retry video</button>
+      </div>
+    </section>
+    <section class="menuSection" aria-label="Stream quality">
+      <h2>Stream quality</h2>
+      <span id="qualityStatus" role="status">Adaptive video</span>
+      <span id="hostStats"></span>
+      <span id="streamStats"></span>
+      <label class="qualityControl">Video limit
+      <select id="qualityLimit">
+        <option value="0">Auto · up to 720p</option>
+        <option value="1">Up to 540p</option>
+        <option value="2">Up to 360p</option>
+        <option value="3">Up to 240p</option>
+        <option value="4">Up to 144p</option>
+      </select>
+      </label>
+    </section>
     <section id="inputPanel" hidden>
       <h2>Input settings</h2>
       <label><input id="keyboardEnabled" type="checkbox" checked> Enable keyboard</label>
@@ -270,6 +306,14 @@ body.spectator .controls, body.panel-open .controls { display: none; }
   const status = document.getElementById('status');
   const video = document.getElementById('screen');
   const qualityStatus = document.getElementById('qualityStatus');
+  const streamStats=document.getElementById('streamStats'), hostStats=document.getElementById('hostStats');
+  const qualityLimit=document.getElementById('qualityLimit');
+  try { qualityLimit.selectedIndex=Math.max(0,Math.min(4,Number(localStorage.getItem('chiaki.videoLimit'))||0)); } catch {}
+  const playback=()=>({limit:qualityLimit.selectedIndex,audio:soundWanted});
+  qualityLimit.onchange=()=>{
+    try { localStorage.setItem('chiaki.videoLimit',qualityLimit.value); } catch {}
+    if(connected) command({type:'playback',...playback()});
+  };
   const state = {buttons:0,lx:0,ly:0,rx:0,ry:0,l2:0,r2:0};
   const controls = document.getElementById('controls');
   const activePointers = new Set();
@@ -321,6 +365,7 @@ body.spectator .controls, body.panel-open .controls { display: none; }
   }
   soundToggle.onclick=async()=>{
     soundWanted=video.muted || soundBlocked;
+    if(connected) command({type:'playback',...playback()});
     video.muted=!soundWanted; soundBlocked=false;
     if(soundWanted && video.srcObject) await playRemote();
     updateSoundButton();
@@ -349,13 +394,19 @@ body.spectator .controls, body.panel-open .controls { display: none; }
     setToolbarOpen(false);
   };
   document.addEventListener('fullscreenchange',()=>{ fullscreen.textContent=document.fullscreenElement?'Exit fullscreen':'⛶ Fullscreen'; });
-  video.addEventListener('playing', () => { status.textContent='Video playing'; });
+  video.addEventListener('playing', () => {
+    if(!video.srcObject || !connected) return;
+    status.textContent='Video playing';
+    retryVideo.textContent='Resync stream';
+    retryVideo.title='Reconnect this viewer to clear buffered video and sound';
+    retryVideo.hidden=false;
+  });
   video.addEventListener('click', () => {
     if(soundBlocked) { soundWanted=true; video.muted=false; soundBlocked=false; }
     if(video.srcObject) playRemote();
   });
   let channel = null, pc = null, ws = null, connected = false, inputs = null;
-  let previousVideoStats = null, collectingStats = false;
+  let previousVideoStats = null, collectingStats = false, lastReport = 0;
   let hasControl = false, generation = 0, appState = {session:false, hosts:[]}, pendingName='', joinedName='';
   const joinOverlay=document.getElementById('joinOverlay'), joinForm=document.getElementById('joinForm');
   const joinName=document.getElementById('joinName'), joinButton=document.getElementById('joinButton');
@@ -398,7 +449,7 @@ body.spectator .controls, body.panel-open .controls { display: none; }
     pendingName=joinName.value.trim().replace(/\s+/g,' ');
     if(!pendingName || pendingName.length>24) { joinError.textContent='Enter a name of up to 24 characters.'; return; }
     joinButton.disabled=true; joinError.textContent='Connecting…';
-    if(ws?.readyState===WebSocket.OPEN) ws.send(JSON.stringify({type:'hello',name:pendingName}));
+    if(ws?.readyState===WebSocket.OPEN) ws.send(JSON.stringify({type:'hello',name:pendingName,...playback()}));
     else connectBrowser();
   };
   function renderAppState() {
@@ -433,7 +484,11 @@ body.spectator .controls, body.panel-open .controls { display: none; }
     renderAppState();
   }
   controlButton.onclick=()=>command({type:hasControl?'release_control':'take_control'});
-  retryVideo.onclick=()=>{ retryVideo.hidden=true; command({type:'restart_stream'}); };
+  retryVideo.onclick=()=>{
+    retryVideo.hidden=true;
+    status.textContent='Reconnecting stream…';
+    command({type:'restart_stream'});
+  };
   toggle.onclick = () => {
     panel.hidden = !panel.hidden;
     document.body.classList.toggle('panel-open', !panel.hidden);
@@ -443,7 +498,10 @@ body.spectator .controls, body.panel-open .controls { display: none; }
   document.getElementById('refresh').onclick = () => command({type:'app_list'});
   disconnect.onclick = () => command({type:'app_disconnect'});
   function closePeer() {
-    previousVideoStats=null;
+    streamStats.textContent=hostStats.textContent='';
+    retryVideo.textContent='Retry video'; retryVideo.title='';
+    previousChannel=null;
+    previousVideoStats=null; lastReport=0;
     hideControls(true);
     if(channel) { channel.close(); channel = null; }
     if(pc) { const old=pc; pc=null; old.close(); }
@@ -470,17 +528,23 @@ body.spectator .controls, body.panel-open .controls { display: none; }
       }
       updateSoundButton();
       const remoteStream=new MediaStream();
-      const input = channel = peer.createDataChannel('chiaki-input');
+      const input = channel = peer.createDataChannel('chiaki-input-v2',{ordered:false,maxRetransmits:0});
       peer.ontrack = e => {
         if(pc !== peer) return;
+        // These are hints. The receiver is free to buffer more under jitter.
+        try {
+          if('jitterBufferTarget' in e.receiver) e.receiver.jitterBufferTarget=0;
+          else if('playoutDelayHint' in e.receiver) e.receiver.playoutDelayHint=0;
+        } catch {}
         remoteStream.addTrack(e.track);
+        if(video.srcObject===remoteStream) return;
         video.srcObject=remoteStream;
         status.textContent='Waiting for video…';
         playRemote();
       };
       peer.onconnectionstatechange = () => {
         if(pc===peer && ['failed','disconnected'].includes(peer.connectionState)) {
-          status.textContent='Stream disconnected'; retryVideo.hidden=false;
+          status.textContent='Stream disconnected'; retryVideo.textContent='Retry video'; retryVideo.hidden=false;
         }
       };
       input.onopen = () => {
@@ -502,7 +566,7 @@ body.spectator .controls, body.panel-open .controls { display: none; }
   function connectBrowser() {
     retry.hidden=true;
     const socket = ws = new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host+'/ws');
-    socket.onopen = () => socket.send(JSON.stringify({type:'hello',name:pendingName}));
+    socket.onopen = () => socket.send(JSON.stringify({type:'hello',name:pendingName,...playback()}));
     socket.onmessage = async event => {
       if(ws!==socket) return;
       let msg; try { msg=JSON.parse(event.data); } catch { return; }
@@ -520,6 +584,8 @@ body.spectator .controls, body.panel-open .controls { display: none; }
         updateControl(msg.hasControl, msg.hasOwner, msg.viewers, msg.generation, msg.ownerName || '');
       } else if(msg.type==='quality_level') {
         qualityStatus.textContent=msg.height ? 'Adaptive video · up to '+msg.height+'p / 30 fps' : 'Console video passthrough';
+      } else if(msg.type==='encoder') {
+        hostStats.textContent=msg.name+' · Host processing '+msg.ms+' ms';
       } else if(msg.type==='app_state') {
         appState=msg; renderAppState();
       } else if(msg.type==='stream_error') {
@@ -542,19 +608,48 @@ body.spectator .controls, body.panel-open .controls { display: none; }
   }
   retry.onclick=()=>{ pendingName=joinedName; message.textContent=''; status.textContent='Connecting…'; connectBrowser(); };
   inputs=ChiakiInput.create(()=>hasControl && toolbar.hidden && !document.hidden && document.hasFocus());
+  // One complete state per datagram. New input never queues behind a lost
+  // packet. Repeat changes briefly, then refresh held controls at 10 Hz.
+  let sequence=0, lastSent=-Infinity, lastChange=-Infinity, previous=null, previousChannel=null, previousEpoch=-1;
   const send=(g=ChiakiInput.empty())=>{
-    if(hasControl && channel && channel.readyState==='open')
-      channel.send(JSON.stringify({type:'input',generation,buttons:state.buttons|g.buttons,
-        lx:state.lx||g.lx,ly:state.ly||g.ly,rx:state.rx||g.rx,ry:state.ry||g.ry,
-        l2:Math.max(state.l2,g.l2),r2:Math.max(state.r2,g.r2)}));
+    if(!hasControl || !channel || channel.readyState!=='open' || channel.bufferedAmount>80) return;
+    const next=[state.buttons|g.buttons,state.lx||g.lx,state.ly||g.ly,state.rx||g.rx,state.ry||g.ry,
+      Math.max(state.l2,g.l2),Math.max(state.r2,g.r2)];
+    const now=performance.now();
+    const changed=previousChannel!==channel || previousEpoch!==generation || !previous ||
+      next.some((v,i)=>v!==previous[i]);
+    if(!changed) {
+      const age=now-lastChange;
+      const interval=age<42 ? 16 : age<100 ? 45 : next.some(Boolean) ? 100 : 850;
+      if(now-lastSent<interval) return;
+    }
+    const packet=new DataView(new ArrayBuffer(20));
+    packet.setUint32(0,generation,true);
+    packet.setUint32(4,++sequence,true);
+    packet.setUint16(8,next[0],true);
+    for(let i=0;i<4;i++) packet.setInt16(10+i*2,next[i+1],true);
+    packet.setUint8(18,next[5]); packet.setUint8(19,next[6]);
+    try { channel.send(packet.buffer); } catch { return; }
+    previous=next; previousChannel=channel; previousEpoch=generation;
+    lastSent=now;
+    if(changed) lastChange=now;
   };
   let lastExternalInput='';
-  setInterval(()=>{
-    const input=inputs.poll(), signature=Object.values(input).join(',');
+  function pollControls() {
+    if(!hasControl && inputPanel.hidden) return;
+    const input=inputs.poll();
+    if(!hasControl) return;
+    const signature=Object.values(input).join(',');
     if(signature!==lastExternalInput && Object.values(input).some(Boolean)) hideControls();
     lastExternalInput=signature;
     send(input);
-  },33);
+  }
+  // Keyboard and touch edges bypass the polling interval. Poll gamepads
+  // and analog motion frequently without resending identical states.
+  for(const type of ['keydown','keyup','pointerdown','pointerup','pointercancel','lostpointercapture'])
+    document.addEventListener(type,pollControls);
+  setInterval(pollControls, 12);
+
   setInterval(async()=>{
     const peer=pc;
     if(!peer || peer.connectionState!=='connected' || document.hidden || collectingStats) {
@@ -564,8 +659,9 @@ body.spectator .controls, body.panel-open .controls { display: none; }
     try {
       const reports=await peer.getStats();
       if(pc!==peer) return;
-      let videoStats=null, rtt=0, selectedPair='';
+      let videoStats=null, rtt=0, audioBytes=0, selectedPair='';
       reports.forEach(r=>{
+        if(r.type==='inbound-rtp' && (r.kind==='audio'||r.mediaType==='audio')) audioBytes+=r.bytesReceived||0;
         if(r.type==='transport' && r.selectedCandidatePairId) selectedPair=r.selectedCandidatePairId;
         if(r.type==='inbound-rtp' && (r.kind==='video' || r.mediaType==='video') && !r.isRemote) videoStats=r;
       });
@@ -575,15 +671,26 @@ body.spectator .controls, body.panel-open .controls { display: none; }
       });
       if(!videoStats || typeof videoStats.framesDecoded!=='number') return;
       const current={id:videoStats.id,time:videoStats.timestamp,frames:videoStats.framesDecoded,
-        received:videoStats.packetsReceived||0,lost:videoStats.packetsLost||0};
+        bytes:(videoStats.bytesReceived||0)+audioBytes,delay:videoStats.jitterBufferDelay||0,
+        emitted:videoStats.jitterBufferEmittedCount||0,received:videoStats.packetsReceived||0,lost:videoStats.packetsLost||0};
       const old=previousVideoStats;
-      previousVideoStats=current;
-      if(!old || old.id!==current.id || current.time<=old.time) return;
+      if(!old || old.id!==current.id || current.time<=old.time) { previousVideoStats=current; return; }
       const fps=Math.max(0,(current.frames-old.frames)*1000/(current.time-old.time));
       const lost=Math.max(0,current.lost-old.lost), received=Math.max(0,current.received-old.received);
-      command({type:'quality',fps:Math.min(240,fps),loss:lost/Math.max(1,lost+received),jitter:videoStats.jitter||0,rtt});
+      const loss=lost/Math.max(1,lost+received);
+      if(current.time-lastReport<850 && loss<.12 && fps>=10) return;
+      lastReport=current.time;
+      previousVideoStats=current;
+      const buffer=Math.max(0,current.delay-old.delay)/Math.max(1,current.emitted-old.emitted);
+      const kbps=Math.max(0,Math.round(8*(current.bytes-old.bytes)/(current.time-old.time)));
+      streamStats.textContent=[video.videoHeight+'p',Math.round(fps)+' fps',kbps+' kbps',
+        rtt ? 'RTT '+Math.round(1000*rtt)+' ms' : '',current.emitted ? 'Buffer '+Math.round(buffer*1000)+' ms' : '',
+        (loss*100).toFixed(1)+'% loss'].filter(Boolean).join(' · ');
+      const round=n=>Math.round(n*1000)/1000;
+      command({type:'quality',kbps,fps:Math.min(240,round(fps)),loss:round(loss),jitter:round(videoStats.jitter||0),
+        rtt:round(rtt),buffer:round(buffer)});
     } catch {} finally { collectingStats=false; }
-  },2000);
+  },500);
   document.querySelectorAll('button[data-bit]').forEach(button=>{
     const bit=Number(button.dataset.bit);
     const down=e=>{e.preventDefault();state.buttons|=bit;button.setPointerCapture?.(e.pointerId);};

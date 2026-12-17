@@ -301,6 +301,22 @@ Pane {
             font.bold: true
             color: "#f1edf8"
         }
+        Rectangle {
+            Layout.alignment: Qt.AlignVCenter
+            Layout.preferredWidth: versionText.implicitWidth + 18
+            Layout.preferredHeight: 24
+            radius: 7
+            color: "#3c2a50"
+            border.color: "#755293"
+            Label {
+                id: versionText
+                anchors.centerIn: parent
+                text: "v1.2.0"
+                font.pixelSize: 12
+                font.bold: true
+                color: "#e9d2fa"
+            }
+        }
         Label {
             visible: consolePane.width >= 560
             text: consolePane.visibleHostCount === 1 ? qsTr("1 console") : qsTr("%1 consoles").arg(consolePane.visibleHostCount)

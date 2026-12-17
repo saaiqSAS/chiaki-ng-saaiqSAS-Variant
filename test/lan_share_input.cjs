@@ -38,3 +38,33 @@ pad.buttons[2]={value:1,pressed:true};assert.equal(device.poll().buttons,1);
 const html=fs.readFileSync(stage+'viewer.html','utf8');
 for(const match of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)) if(match[1].trim()) new vm.Script(match[1]);
 console.log('Keyboard, standard gamepad, custom mapping and viewer JavaScript passed');
+
+// Exercise the actual browser sender with a deterministic clock and channel.
+const sender=html.slice(html.indexOf('  let sequence='),html.indexOf("  let lastExternalInput="));
+assert(sender.includes('channel.send('));
+const packets=[];
+let now=0;
+const tx={ChiakiInput:input,performance:{now:()=>now},hasControl:true,generation:9,state:input.empty(),
+  channel:{readyState:'open',bufferedAmount:0,send(data){packets.push(Buffer.from(data));}}};
+vm.createContext(tx);
+vm.runInContext(sender+'\nthis.transmit=send;',tx);
+tx.transmit();
+assert.equal(packets[0].length,20);
+assert.equal(packets[0].readUInt32LE(0),9);
+tx.state.buttons=0x8001; tx.state.lx=-32767; tx.state.ry=32767; tx.state.r2=250;
+now=1; tx.transmit();
+assert.equal(packets[1].readUInt32LE(4),2);
+assert.equal(packets[1].readUInt16LE(8),0x8001);
+assert.equal(packets[1].readInt16LE(10),-32767);
+assert.equal(packets[1].readInt16LE(16),32767);
+assert.equal(packets[1][19],250);
+now=4; tx.transmit(); assert.equal(packets.length,2);
+now=22; tx.transmit(); assert.equal(packets.length,3);
+tx.channel.bufferedAmount=1000; tx.state=input.empty(); tx.transmit(); assert.equal(packets.length,3);
+tx.channel.bufferedAmount=0; tx.transmit(); assert.equal(packets.length,4);
+assert(packets[3].subarray(8).every(x=>x===0));
+tx.hasControl=false; now=2000; tx.transmit(); assert.equal(packets.length,4);
+tx.hasControl=true; tx.generation=11; tx.transmit(); assert.equal(packets[4].readUInt32LE(0),11);
+for(let t=2012;t<12000;t+=12) { now=t; tx.transmit(); }
+assert(packets.length<22,'Idle input should use sparse heartbeats');
+console.log('Compact controller packets, repeated edges, backpressure and idle traffic passed');

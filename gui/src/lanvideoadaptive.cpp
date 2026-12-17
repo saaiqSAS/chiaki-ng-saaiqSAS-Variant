@@ -9,6 +9,13 @@ extern "C" {
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <atomic>
+#include <iterator>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <utility>
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -43,190 +50,356 @@ NalInfo inspect(const uint8_t *data, size_t size, bool hevc)
     return info;
 }
 
-struct CodecState {
-    AVCodecContext *decoder=nullptr, *encoder=nullptr;
-    AVFrame *decoded=av_frame_alloc(), *scaled=av_frame_alloc();
-    AVPacket *packet=av_packet_alloc(), *encoded=av_packet_alloc();
-    SwsContext *scale=nullptr;
-    Clock::time_point next{};
-    int64_t frameNumber=0;
-    int height=0;
-    ~CodecState() { clear(); av_frame_free(&decoded); av_frame_free(&scaled);
-        av_packet_free(&packet); av_packet_free(&encoded); }
-    void clear() {
-        avcodec_free_context(&decoder); avcodec_free_context(&encoder);
-        sws_freeContext(scale); scale=nullptr; height=0; frameNumber=0; next={};
-        if(decoded) av_frame_unref(decoded); if(scaled) av_frame_unref(scaled);
-        if(packet) av_packet_unref(packet); if(encoded) av_packet_unref(encoded);
-    }
-    void clearEncoder() {
-        avcodec_free_context(&encoder); av_frame_unref(scaled);
-        sws_freeContext(scale); scale=nullptr; height=0; frameNumber=0;
-    }
+using Video = LanVideoAdaptive;
+using Frame = std::shared_ptr<AVFrame>;
+Frame own(AVFrame *p) { return Frame(p, [](AVFrame *f) { av_frame_free(&f); }); }
+struct Codec {
+    AVCodecContext *ctx = nullptr;
+    AVPacket *packet = av_packet_alloc();
+    ~Codec() { avcodec_free_context(&ctx); av_packet_free(&packet); }
+    Codec() = default;
+    Codec(const Codec &) = delete;
+    Codec &operator=(const Codec &) = delete;
 };
 
-const AVCodec *h264Encoder()
+struct Picture {
+    Frame frame;
+    unsigned generation;
+    uint32_t timestamp;
+    Clock::time_point arrival;
+};
+
+const AVCodec *softwareEncoder(bool vp8)
 {
+    if(vp8) return avcodec_find_encoder_by_name("libvpx");
     if(const auto *c=avcodec_find_encoder_by_name("libx264")) return c;
     return avcodec_find_encoder_by_name("libopenh264");
 }
-const AVCodec *videoEncoder(bool vp8)
-{
-    return vp8 ? avcodec_find_encoder_by_name("libvpx") : h264Encoder();
-}
-}
 
-LanVideoAdaptive::LanVideoAdaptive(Output out, Event key, Event fail, bool vp8)
-    : output(std::move(out)), requestKeyframe(std::move(key)), failed(std::move(fail)), vp8Output(vp8)
-{
-    available.store(avcodec_find_decoder(AV_CODEC_ID_H264) && videoEncoder(vp8Output));
-    if(available.load()) worker=std::thread([this]{ Run(); });
-}
+struct Encoder {
+    Codec codec;
+    SwsContext *scale = nullptr;
+    Frame scaled = own(av_frame_alloc());
+    int64_t sequence = 0;
+    bool hardware = false;
+    QByteArray headers;
+    ~Encoder() { sws_freeContext(scale); }
 
-bool LanVideoAdaptive::CanDecode(bool hevc) const
-{
-    return Available() && avcodec_find_decoder(hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
-}
-
-LanVideoAdaptive::~LanVideoAdaptive()
-{
-    { std::lock_guard<std::mutex> lock(mutex); stopping=true; queue.clear(); }
-    wake.notify_all();
-    if(worker.joinable()) worker.join();
-}
-
-void LanVideoAdaptive::Reset()
-{
-    std::lock_guard<std::mutex> lock(mutex);
-    ++generation; queue.clear(); vps.clear(); sps.clear(); pps.clear(); needKeyframe=true; encoding=false;
-}
-
-void LanVideoAdaptive::Submit(const uint8_t *data, size_t size, bool encode, bool hevc)
-{
-    if(!available.load() || !data || !size || size>16*1024*1024) return;
-    const NalInfo info=inspect(data,size,hevc);
-    bool request=false;
+    bool open(int width, int height, int level, bool vp8, bool quickSync)
     {
-        std::lock_guard<std::mutex> lock(mutex);
-        if(stopping) return;
-        if(inputHevc!=hevc) {
-            ++generation; queue.clear(); vps.clear(); sps.clear(); pps.clear();
-            needKeyframe=true; encoding=false; inputHevc=hevc;
+        const auto *type = quickSync ? avcodec_find_encoder_by_name("h264_qsv") : softwareEncoder(vp8);
+        if(!type || !scaled || !codec.packet) return false;
+        auto *c = codec.ctx = avcodec_alloc_context3(type);
+        if(!c) return false;
+        hardware = quickSync;
+        c->width = width;
+        c->height = height;
+        c->pix_fmt = quickSync ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P;
+        c->time_base = {1,30};
+        c->framerate = {30,1};
+        c->gop_size = 60;
+        c->max_b_frames = 0;
+        c->thread_count = height >= 540 ? 2 : 1;
+        c->flags |= AV_CODEC_FLAG_LOW_DELAY;
+        c->bit_rate = Video::Rates[level];
+        c->rc_max_rate = c->bit_rate;
+        // A small VBV reservoir limits the keyframe bursts replicated to every viewer.
+        c->rc_buffer_size = c->bit_rate / (vp8 ? 5 : 10);
+        auto opt = [c](const char *k, const char *v) { av_opt_set(c->priv_data, k, v, 0); };
+        if(quickSync) {
+            opt("async_depth","1");
+            opt("preset","veryfast");
+            opt("profile","baseline");
+            opt("forced_idr","1");
+            opt("look_ahead","0");
+            opt("adaptive_i","0");
+        } else if(vp8) {
+            opt("deadline","realtime");
+            opt("cpu-used","8");
+            opt("lag-in-frames","0");
+            opt("auto-alt-ref","0");
+        } else if(!strcmp(type->name,"libx264")) {
+            opt("preset","superfast");
+            opt("tune","zerolatency");
+            opt("profile","baseline");
+            opt("level","3.1");
+            opt("forced-idr","1");
+            opt("crf","22");
+            opt("x264-params","repeat-headers=1:annexb=1:scenecut=0");
         }
-        const bool changed=(!info.vps.isEmpty() && !vps.isEmpty() && info.vps!=vps) ||
-                           (!info.sps.isEmpty() && !sps.isEmpty() && info.sps!=sps) ||
-                           (!info.pps.isEmpty() && !pps.isEmpty() && info.pps!=pps);
-        if(!info.vps.isEmpty()) vps=info.vps;
+        if(avcodec_open2(c,type,nullptr)<0) return false;
+        scaled->format=c->pix_fmt;
+        scaled->width=width;
+        scaled->height=height;
+        return av_frame_get_buffer(scaled.get(),32)>=0;
+    }
+
+    bool encode(const Picture &pic, int level, bool vp8, bool force, const Video::Output &publish)
+    {
+        auto *c = codec.ctx;
+        auto *f = pic.frame.get();
+        AVFrame *input = scaled.get();
+        // The decoder's frame is shared and read-only. Only change the metadata
+        // on our own reference when no scaling or format conversion is needed.
+        Frame direct;
+        if(f->width==c->width && f->height==c->height && f->format==c->pix_fmt) {
+            direct=own(av_frame_clone(f));
+            if(!direct) return false;
+            input=direct.get();
+        } else {
+            scale=sws_getCachedContext(scale,f->width,f->height,static_cast<AVPixelFormat>(f->format),
+                c->width,c->height,c->pix_fmt,SWS_FAST_BILINEAR,nullptr,nullptr,nullptr);
+            if(!scale || av_frame_make_writable(input)<0 ||
+               sws_scale(scale,f->data,f->linesize,0,f->height,input->data,input->linesize)<=0) return false;
+        }
+        input->pts=sequence++;
+        input->pict_type=force ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
+        if(avcodec_send_frame(c,input)<0) return false;
+        int status;
+        while((status=avcodec_receive_packet(c,codec.packet))>=0) {
+            AVPacket *p=codec.packet;
+            const bool key=(p->flags & AV_PKT_FLAG_KEY)!=0;
+            QByteArray bytes(reinterpret_cast<const char *>(p->data),p->size);
+            if(key && !vp8) {
+                const auto info=inspect(p->data,p->size,false);
+                if(!info.sps.isEmpty() && !info.pps.isEmpty()) headers=info.sps+info.pps;
+                else if(!headers.isEmpty()) bytes.prepend(headers);
+                else { av_packet_unref(p); return false; }
+            }
+            av_packet_unref(p);
+            const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-pic.arrival).count();
+            publish({std::move(bytes),pic.timestamp,level,vp8,key,hardware,static_cast<int>(ms)});
+        }
+        return status==AVERROR(EAGAIN);
+    }
+};
+}
+
+struct LanVideoAdaptive::Impl {
+    struct Sample {
+        QByteArray data;
+        unsigned generation;
+        bool hevc;
+        uint32_t timestamp;
+        Clock::time_point arrival;
+    };
+    struct Lane {
+        std::condition_variable wake;
+        Picture latest{};
+        std::thread worker;
+    };
+    Output output;
+    Event request;
+    Failure failed;
+    const bool h264Decoder=avcodec_find_decoder(AV_CODEC_ID_H264)!=nullptr;
+    const bool hevcDecoder=avcodec_find_decoder(AV_CODEC_ID_HEVC)!=nullptr;
+    std::atomic<bool> available[2]{{false},{false}};
+    std::atomic<unsigned> targets{0}, force{0};
+    std::mutex mutex;
+    std::condition_variable wake;
+    unsigned generation=0;
+    bool stopping=false, needKeyframe=true, hevc=false;
+    QByteArray vps,sps,pps;
+    std::deque<Sample> queue;
+    Lane lanes[2];
+    std::thread decoder;
+
+    Impl(Output out, Event key, Failure fail)
+        : output(std::move(out)), request(std::move(key)), failed(std::move(fail))
+    {
+        for(int i=0;i<2;++i) {
+            available[i]=softwareEncoder(i)!=nullptr;
+            if(available[i]) lanes[i].worker=std::thread([this,i]{ encodeLoop(i); });
+        }
+        decoder=std::thread([this]{ decodeLoop(); });
+    }
+
+    ~Impl()
+    {
+        { std::lock_guard<std::mutex> lock(mutex); stopping=true; }
+        wake.notify_one();
+        for(auto &lane:lanes) lane.wake.notify_one();
+        decoder.join();
+        for(auto &lane:lanes) if(lane.worker.joinable()) lane.worker.join();
+    }
+
+    void invalidate()
+    {
+        ++generation;
+        queue.clear();
+        for(auto &lane:lanes) lane.latest={};
+        needKeyframe=true;
+    }
+
+    void submit(const uint8_t *data, size_t size, bool isHevc, uint32_t timestamp)
+    {
+        const auto now=Clock::now();
+        const auto info=inspect(data,size,isHevc);
+        std::unique_lock<std::mutex> lock(mutex);
+        if(stopping) return;
+        if(isHevc!=hevc) {
+            invalidate();
+            hevc=isHevc;
+            sps.clear(); pps.clear(); vps.clear();
+        }
+        const bool changed=(!info.sps.isEmpty() && !sps.isEmpty() && sps!=info.sps) ||
+                           (!info.pps.isEmpty() && !pps.isEmpty() && pps!=info.pps) ||
+                           (!info.vps.isEmpty() && !vps.isEmpty() && vps!=info.vps);
         if(!info.sps.isEmpty()) sps=info.sps;
         if(!info.pps.isEmpty()) pps=info.pps;
-        if(!encode) {
-            if(encoding) { ++generation; queue.clear(); needKeyframe=true; encoding=false; }
-            return;
-        }
-        if(changed && encoding) {
-            ++generation; queue.clear(); needKeyframe=true; request=true;
-        }
-        encoding=true;
-        if(info.video) {
-            if(queue.size()>=12) {
-                ++generation; queue.clear(); needKeyframe=true; request=true;
+        if(!info.vps.isEmpty()) vps=info.vps;
+        if(!targets.load()) return;
+        // Compressed frames depend on their predecessors. On overload restart
+        // from an IDR, never discard individual reference frames.
+        const bool restart=changed || queue.size()>=8 ||
+            (!queue.empty() && now-queue.front().arrival>std::chrono::milliseconds(90));
+        if(restart) invalidate();
+        if(info.video && (!needKeyframe || (info.idr && !sps.isEmpty() && !pps.isEmpty() && (!hevc || !vps.isEmpty())))) {
+            QByteArray bytes;
+            if(needKeyframe) {
+                if(info.sps.isEmpty() || info.pps.isEmpty() || (hevc && info.vps.isEmpty())) bytes=vps+sps+pps;
+                needKeyframe=false;
             }
-            if(!needKeyframe || (info.idr && !sps.isEmpty() && !pps.isEmpty() && (!hevc || !vps.isEmpty()))) {
-                QByteArray sample;
-                if(needKeyframe) { sample=vps+sps+pps; needKeyframe=false; }
-                sample.append(reinterpret_cast<const char *>(data),static_cast<int>(size));
-                queue.push_back({std::move(sample),generation,hevc});
-                wake.notify_one();
-            }
+            bytes.append(reinterpret_cast<const char *>(data),static_cast<int>(size));
+            queue.push_back({std::move(bytes),generation,hevc,timestamp,now});
+            wake.notify_one();
         }
+        const bool refresh=restart && needKeyframe;
+        lock.unlock();
+        if(refresh) request();
     }
-    if(request) requestKeyframe();
-}
 
-void LanVideoAdaptive::Run()
-{
-    CodecState c;
-    unsigned current=~0u;
-    auto fail=[this] {
-        available.store(false);
-        failed();
-    };
-    if(!c.decoded || !c.scaled || !c.packet || !c.encoded) { fail(); return; }
-    for(;;) {
-        Sample sample;
-        {
-            std::unique_lock<std::mutex> lock(mutex);
-            wake.wait(lock,[this]{return stopping || !queue.empty();});
-            if(stopping) return;
-            sample=std::move(queue.front()); queue.pop_front();
-        }
-        if(current!=sample.generation) {
-            c.clear(); current=sample.generation;
-            c.decoder=avcodec_alloc_context3(avcodec_find_decoder(sample.hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264));
-            if(!c.decoder) { fail(); return; }
-            c.decoder->thread_count=2;
-            c.decoder->flags|=AV_CODEC_FLAG_LOW_DELAY;
-            if(avcodec_open2(c.decoder,nullptr,nullptr)<0) { fail(); return; }
-        }
-        av_packet_unref(c.packet);
-        if(av_new_packet(c.packet,sample.data.size())<0) { fail(); return; }
-        memcpy(c.packet->data,sample.data.constData(),sample.data.size());
-        if(avcodec_send_packet(c.decoder,c.packet)<0) continue;
-        while(avcodec_receive_frame(c.decoder,c.decoded)>=0) {
-            const auto now=Clock::now();
-            if(c.next!=Clock::time_point{} && now+std::chrono::milliseconds(8)<c.next) {
-                av_frame_unref(c.decoded); continue;
+    void decodeLoop()
+    {
+        Codec decoderState;
+        auto *&ctx=decoderState.ctx;
+        auto *packet=decoderState.packet;
+        unsigned current=~0u;
+        Clock::time_point next{};
+        for(;;) {
+            Sample sample;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                wake.wait(lock,[this]{return stopping || !queue.empty();});
+                if(stopping) return;
+                sample=std::move(queue.front()); queue.pop_front();
             }
-            if(c.next==Clock::time_point{} || now>c.next+std::chrono::milliseconds(100)) c.next=now;
-            c.next+=std::chrono::microseconds(33333);
-            const int sourceHeight=c.decoded->height, sourceWidth=c.decoded->width;
-            if(sourceHeight<2 || sourceWidth<2) { av_frame_unref(c.decoded); continue; }
-            const int h=std::min({sourceHeight,targetHeight.load(),720})&~1;
-            const int w=std::max(2,static_cast<int>(static_cast<int64_t>(sourceWidth)*h/sourceHeight)&~1);
-            if(!c.encoder || c.height!=h || c.encoder->width!=w) {
-                c.clearEncoder();
-                const AVCodec *codec=videoEncoder(vp8Output);
-                c.encoder=avcodec_alloc_context3(codec);
-                if(!c.encoder) { fail(); return; }
-                c.encoder->width=w; c.encoder->height=h; c.encoder->pix_fmt=AV_PIX_FMT_YUV420P;
-                c.encoder->time_base={1,30}; c.encoder->framerate={30,1};
-                c.encoder->gop_size=30; c.encoder->max_b_frames=0; c.encoder->thread_count=2;
-                c.encoder->bit_rate=h>=720 ? 1800000 : h>=540 ? 950000 : h>=360 ? 480000 : h>=240 ? 220000 : 96000;
-                c.encoder->rc_max_rate=c.encoder->bit_rate;
-                c.encoder->rc_buffer_size=c.encoder->bit_rate/2;
-                if(vp8Output) {
-                    av_opt_set(c.encoder->priv_data,"deadline","realtime",0);
-                    av_opt_set(c.encoder->priv_data,"cpu-used","8",0);
-                    av_opt_set(c.encoder->priv_data,"lag-in-frames","0",0);
-                    av_opt_set(c.encoder->priv_data,"auto-alt-ref","0",0);
-                } else if(!strcmp(codec->name,"libx264")) {
-                    av_opt_set(c.encoder->priv_data,"preset","veryfast",0);
-                    av_opt_set(c.encoder->priv_data,"tune","zerolatency",0);
-                    av_opt_set(c.encoder->priv_data,"profile","baseline",0);
-                    av_opt_set(c.encoder->priv_data,"level","3.1",0);
-                    av_opt_set(c.encoder->priv_data,"forced-idr","1",0);
-                    av_opt_set(c.encoder->priv_data,"x264-params","repeat-headers=1:annexb=1:scenecut=0",0);
+            if(sample.generation!=current) {
+                avcodec_free_context(&ctx);
+                current=sample.generation;
+                next={};
+                const auto *type=avcodec_find_decoder(sample.hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
+                ctx=avcodec_alloc_context3(type);
+                if(!ctx || !packet) break;
+                ctx->thread_count=2;
+                ctx->thread_type=FF_THREAD_SLICE;
+                ctx->flags|=AV_CODEC_FLAG_LOW_DELAY;
+                if(avcodec_open2(ctx,type,nullptr)<0) break;
+            }
+            av_packet_unref(packet);
+            if(av_new_packet(packet,sample.data.size())<0) break;
+            memcpy(packet->data,sample.data.constData(),sample.data.size());
+            if(avcodec_send_packet(ctx,packet)<0) { request(); continue; }
+            for(;;) {
+                Frame frame=own(av_frame_alloc());
+                if(!frame || avcodec_receive_frame(ctx,frame.get())<0) break;
+                const auto now=sample.arrival;
+                if(next!=Clock::time_point{} && now+std::chrono::milliseconds(8)<next) continue;
+                if(next==Clock::time_point{} || now>next+std::chrono::milliseconds(40)) next=now;
+                next+=std::chrono::microseconds(33333);
+                std::lock_guard<std::mutex> lock(mutex);
+                if(current!=generation) continue;
+                for(int i=0;i<2;++i) if(targets.load() & (((1u<<Levels)-1)<<(i*Levels))) {
+                    // A slow encoder can retain at most one pending picture.
+                    lanes[i].latest={frame,current,sample.timestamp,now};
+                    lanes[i].wake.notify_one();
                 }
-                if(avcodec_open2(c.encoder,codec,nullptr)<0) { fail(); return; }
-                c.scaled->format=AV_PIX_FMT_YUV420P; c.scaled->width=w; c.scaled->height=h;
-                if(av_frame_get_buffer(c.scaled,32)<0) { fail(); return; }
-                c.height=h;
             }
-            c.scale=sws_getCachedContext(c.scale,sourceWidth,sourceHeight,static_cast<AVPixelFormat>(c.decoded->format),
-                w,h,AV_PIX_FMT_YUV420P,SWS_FAST_BILINEAR,nullptr,nullptr,nullptr);
-            if(!c.scale || av_frame_make_writable(c.scaled)<0) { fail(); return; }
-            sws_scale(c.scale,c.decoded->data,c.decoded->linesize,0,sourceHeight,c.scaled->data,c.scaled->linesize);
-            c.scaled->pts=c.frameNumber++;
-            c.scaled->pict_type=forceKeyframe.exchange(false) ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
-            av_frame_unref(c.decoded);
-            if(avcodec_send_frame(c.encoder,c.scaled)<0) { fail(); return; }
-            while(avcodec_receive_packet(c.encoder,c.encoded)>=0) {
-                QByteArray packet(reinterpret_cast<const char *>(c.encoded->data),c.encoded->size);
-                av_packet_unref(c.encoded);
-                bool valid;
-                { std::lock_guard<std::mutex> lock(mutex); valid=!stopping && current==generation; }
-                if(valid) output(packet);
+        }
+        for(int i=0;i<2;++i) if(available[i].exchange(false)) failed(i);
+    }
+
+    void encodeLoop(bool vp8)
+    {
+        Lane &lane=lanes[vp8];
+        std::unique_ptr<Encoder> encoders[Levels];
+        unsigned current=~0u;
+        bool allowHardware=!vp8 && qgetenv("CHIAKI_LAN_ENCODER")!="software" &&
+                           avcodec_find_encoder_by_name("h264_qsv");
+        const unsigned laneMask=((1u<<Levels)-1)<<(vp8 ? Levels : 0);
+        for(;;) {
+            Picture pic;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                lane.wake.wait(lock,[&]{ return stopping || lane.latest.frame || current!=generation ||
+                    (!(targets.load()&laneMask) && std::any_of(std::begin(encoders),std::end(encoders),
+                        [](const auto &encoder){return bool(encoder);})); });
+                if(stopping) return;
+                pic=std::move(lane.latest);
+                const bool reset=current!=generation || !(targets.load()&laneMask);
+                current=generation;
+                lock.unlock();
+                if(reset) for(auto &encoder:encoders) encoder.reset();
+                if(!pic.frame || pic.generation!=current) continue;
+            }
+            const auto &source=*pic.frame;
+            for(int level=0;level<Levels;++level) {
+                auto &encoder=encoders[level];
+                const auto mask=Mask(vp8,level);
+                if(!(targets.load()&mask)) { encoder.reset(); continue; }
+                const int height=std::min(source.height,Heights[level])&~1;
+                if(height<2 || source.width<2) continue;
+                const int width=std::max(2,int(int64_t(source.width)*height/source.height)&~1);
+                if(encoder && (encoder->codec.ctx->width!=width || encoder->codec.ctx->height!=height))
+                    encoder.reset();
+                const bool idr=(force.fetch_and(~mask)&mask)!=0;
+                for(;;) {
+                    const bool hw=allowHardware && height>=540;
+                    if(!encoder) {
+                        encoder=std::make_unique<Encoder>();
+                        if(!encoder->open(width,height,level,vp8,hw)) encoder.reset();
+                    }
+                    if(encoder && encoder->encode(pic,level,vp8,idr,[&](const Packet &p){
+                        { std::lock_guard<std::mutex> lock(mutex);
+                          if(stopping || generation!=current || !(targets.load()&mask)) return; }
+                        output(p);
+                    })) break;
+                    encoder.reset();
+                    if(hw) { allowHardware=false; continue; }
+                    available[vp8]=false;
+                    failed(vp8);
+                    return;
+                }
             }
         }
     }
+};
+
+LanVideoAdaptive::LanVideoAdaptive(Output out, Event key, Failure fail)
+    : impl(std::make_unique<Impl>(std::move(out),std::move(key),std::move(fail))) {}
+LanVideoAdaptive::~LanVideoAdaptive()=default;
+
+bool LanVideoAdaptive::CanDecode(bool hevc, bool vp8) const
+{
+    return impl->available[vp8] && (hevc ? impl->hevcDecoder : impl->h264Decoder);
+}
+void LanVideoAdaptive::Reset()
+{
+    std::lock_guard<std::mutex> lock(impl->mutex);
+    impl->invalidate();
+    impl->sps.clear(); impl->pps.clear(); impl->vps.clear();
+    impl->targets=0; impl->force=0;
+    for(auto &lane:impl->lanes) lane.wake.notify_one();
+}
+void LanVideoAdaptive::SetTargets(unsigned mask)
+{
+    std::lock_guard<std::mutex> lock(impl->mutex);
+    const auto old=impl->targets.exchange(mask);
+    if(!mask && old) impl->invalidate();
+    for(auto &lane:impl->lanes) lane.wake.notify_one();
+}
+void LanVideoAdaptive::ForceKeyframe(unsigned mask) { impl->force.fetch_or(mask); }
+void LanVideoAdaptive::Submit(const uint8_t *data,size_t size,bool hevc,uint32_t timestamp)
+{
+    if(data && size && size<=16*1024*1024) impl->submit(data,size,hevc,timestamp);
 }

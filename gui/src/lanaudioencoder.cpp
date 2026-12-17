@@ -28,9 +28,11 @@ void LanAudioEncoder::Submit(const int16_t *pcm, size_t frames, int channels, in
         return;
     }
     // Drop old audio rather than allowing a network or CPU stall to add latency.
-    if(queue.size()>=12) { ++generation; queue.clear(); }
     encoding=true;
     const int64_t start=std::max<int64_t>(0,endTick-static_cast<int64_t>(frames)*48000/rate);
+    if(!queue.empty() && (queue.size()>=8 || endTick-queue.front().startTick>2880)) {
+        ++generation; queue.clear(); // Bound pending sound to 60 ms regardless of block size.
+    }
     queue.push_back({std::vector<int16_t>(pcm,pcm+frames*channels),channels,rate,start,generation});
     wake.notify_one();
 }
@@ -56,7 +58,10 @@ void LanAudioEncoder::Run()
             int error=OPUS_OK;
             encoder=opus_encoder_create(rate,channels,OPUS_APPLICATION_AUDIO,&error);
             pending.clear(); nextTick=block.startTick; lastBitrate=0;
-            if(!encoder || error!=OPUS_OK) { encoder=nullptr; continue; }
+            if(!encoder || error!=OPUS_OK) {
+                if(encoder) opus_encoder_destroy(encoder);
+                encoder=nullptr; current=~0u; continue;
+            }
             opus_encoder_ctl(encoder,OPUS_SET_COMPLEXITY(4));
             opus_encoder_ctl(encoder,OPUS_SET_VBR(1));
             opus_encoder_ctl(encoder,OPUS_SET_VBR_CONSTRAINT(1));

@@ -31,11 +31,11 @@ private:
         unsigned generation;
     };
     Output output;
-    std::atomic<int> targetBitrate{48000};
+    std::atomic<int> targetBitrate{40000};
     std::mutex mutex;
     std::condition_variable wake;
     std::deque<Block> queue;
-    std::thread worker;
     unsigned generation = 0;
     bool stopping = false, encoding = false;
+    std::thread worker;
 };
