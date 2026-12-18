@@ -14,11 +14,11 @@ The original chiaki-ng is a PlayStation Remote Play client. This variant adds a 
 | --- | --- |
 | Browser video and audio | Watch the active Remote Play session from other devices on your LAN. |
 | Multiple viewers | Several browsers can watch the same session while Chiaki keeps one connection to the PlayStation. |
-| Shared control | One browser controls at a time. Another viewer can select **Get control**; the previous controller keeps watching. |
+| Shared control | One browser controls at a time. Another viewer can select **Take control**, and the previous controller keeps watching. |
 | Named viewers | Enter a name when joining so everyone can see who currently has control. |
 | Browser input | Use touch controls, keyboard, or a browser-supported Xbox, DualShock 4, or DualSense controller. |
 | Chiaki controls in the browser | Connect to a paired console, disconnect, and manage the session from the **☰** menu. |
-| Adaptive streaming | The browser stream aims for 30 fps and can lower resolution and bitrate when a viewer's connection weakens. You can also set a video limit manually. |
+| Stream quality | Choose resolution up to 1080p, a frame rate cap up to 60 fps, video quality, and audio quality. Auto can adjust each setting independently. |
 | Desktop improvements | Updated home and settings screens, a scrollable console list, quick profile switching, and a prominent LAN address. |
 
 ## Quick start: Windows and LAN
@@ -29,8 +29,8 @@ You need a PS4 or PS5 set up for Remote Play, a **Windows x86_64** PC to run Chi
 2. Run `chiaki.exe`. Allow local network access if Windows Firewall asks.
 3. Register your PlayStation in Chiaki if you have not already, then connect to it as you normally would. The console must be registered in the **PC app**, not in each browser.
 4. Find the **LAN browser address** on Chiaki's home screen. On another device connected to the same LAN, type that address into a browser. You can use **Copy link** if it is easier.
-5. Enter a viewer name. Video should start; if the browser blocks sound, open **☰** and select **Enable sound**.
-6. To play, open **☰ → Get control**. Everyone else can continue watching. A new viewer can take control from the same menu.
+5. Enter a viewer name. The **☰** menu opens when you join. Select **Enable sound** if the browser blocks audio.
+6. To play, open **☰** and select **Get control** or **Take control**. Everyone else can continue watching.
 
 The displayed address is the one to use. Usually it looks like `http://192.168.1.100`; if port 80 is busy, Chiaki tries port 8080 and the address will include `:8080`. There is no pairing code. The address is the **PC's** LAN address, not the PlayStation's address.
 
@@ -40,7 +40,23 @@ The displayed address is the one to use. Usually it looks like `http://192.168.1
 - **Keyboard:** Arrow keys move the D-pad; WASD moves the left stick. Open **☰ → Input settings** to view or change the other bindings.
 - **Gamepad:** Connect the controller to the **browser device**, open the page, and press a controller button. Browser gamepads on a LAN address generally need HTTPS; see [Enable HTTPS for browser gamepads](#enable-https-for-browser-gamepads).
 - **Session actions:** Open **☰ → Chiaki controls** to view paired consoles and connect or disconnect. The viewer holding control can use these actions.
-- **Picture quality:** Leave **Video limit** on Auto to start. If playback stutters, choose 540p or 360p in **☰ → Stream quality**. Each viewer can set their own limit.
+- **Stream quality:** Open **☰ → Stream quality** in the browser. Each viewer can choose and save their own settings.
+- **Back to Chiaki home:** In the desktop stream menu, select **Chiaki Home**, or press **Ctrl+H**. Remote Play and browser sharing keep running. Select **Resume gameplay** to return to the same session.
+
+### Tune the stream in v1.3.0
+
+| Setting | Options |
+| --- | --- |
+| Resolution | Auto, 1080p, 720p, 540p, 360p, 240p, 144p |
+| Maximum frame rate | Auto, 20, 25, 28, 30, 35, 40, 50, 60 fps |
+| Video quality | Auto, Low, Standard, High, Ultra |
+| Audio quality | Auto, Low (24 kbps), Medium (40 kbps), High (80 kbps) |
+
+Fixed settings stay selected under poor network conditions. Settings on Auto can adjust independently for each viewer. Auto video starts at up to 720p and 30 fps. For a predictable lower-bandwidth starting point, try 540p, 30 fps, and Medium audio.
+
+Higher values need more bandwidth and processing power. A frame rate cap depends on how many frames the PlayStation sends and the host can encode. For genuine 1080p or 60 fps, also choose a matching Remote Play source profile in Chiaki. A smaller source is scaled to the selected browser resolution.
+
+For a sharper picture at the same resolution, raise **Video quality**. At 1080p and 30 fps, Standard targets 3.5 Mbps, High targets 7 Mbps, and Ultra targets 10.5 Mbps per viewer. At a 60 fps cap, those targets double. The menu shows the target alongside measured playback stats.
 
 ## Enable HTTPS for browser gamepads
 
@@ -66,8 +82,8 @@ Keep `lan-share-key.pem` private on the host PC. Share only the public certifica
 | Page opens but there is no PlayStation video | Start a Remote Play session in Chiaki first. Try **☰ → Retry video** if offered. |
 | No sound | Open **☰ → Enable sound**; browsers sometimes require a click before playing audio. |
 | Gamepad does not appear | Use the HTTPS setup above, reconnect the controller to the browser device, and press a button after opening the page. Some browsers reserve the PS/Guide button. |
-| Playback lags or freezes | Try a lower **Video limit**, keep the PC and PlayStation on a strong local connection, and check the stream stats in **☰**. The 30 fps target is best effort. |
-| Someone else is playing | The name in **☰** shows who has control. Select **Get control** to take over, or watch as a viewer. |
+| Playback lags or freezes | Switch the affected settings to **Auto**, or try a lower resolution and frame rate. Check the stream stats in **☰**. |
+| Someone else is playing | The name in **☰** shows who has control. Select **Take control** to take over, or watch as a viewer. |
 
 ## LAN access and privacy
 

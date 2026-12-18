@@ -14,19 +14,22 @@ Each browser negotiates one WebRTC peer connection for video, Opus audio and con
 
 Each binary snapshot is 20 bytes, little endian. It contains the ownership generation and packet sequence (two unsigned 32-bit fields), the button mask (unsigned 16-bit), four signed 16-bit stick axes and two unsigned 8-bit triggers. Old generations and sequence numbers are discarded. Reload the viewer page after upgrading the host.
 
-The browser video pipeline decodes the console stream once and feeds one latest-frame slot per codec. Each active codec and size is encoded once and delivered to all matching viewers. The host tries Intel Quick Sync for H.264 at 540p and above, falls back to libx264 or libopenh264, and uses libvpx for VP8. Software mode can be selected with the environment variable `CHIAKI_LAN_ENCODER=software`. The negotiated codec and a sample of host processing time are shown in the menu.
+The browser video pipeline decodes the console stream once and feeds one latest-frame slot per codec. Each active combination of codec, resolution, frame rate, and video quality is encoded once and delivered to all matching viewers. The host tries Intel Quick Sync for H.264 at 540p and above, falls back to libx264 or libopenh264, and uses libvpx for VP8. Software mode can be selected with the environment variable `CHIAKI_LAN_ENCODER=software`. The negotiated codec and a sample of host processing time are shown in the menu.
 
-| Video limit | Target video bitrate per viewer |
+| Resolution | Standard video bitrate target per viewer at 30 fps |
 | --- | ---: |
+| 1080p | 3,500 kbps |
 | 720p | 1,600 kbps |
 | 540p | 900 kbps |
 | 360p | 400 kbps |
 | 240p | 220 kbps |
 | 144p | 96 kbps |
 
-The host targets 30 fps. Each visible browser reports decoded frames, loss, jitter, receive bitrate, buffer delay and RTT. Congestion detection considers RTT increases relative to that route's baseline. Sustained good reports allow a gradual return to the selected limit. A 9 Mbps aggregate video target lowers the maximum tier as viewer count grows. This is a planning budget. Keyframes, audio, control, retransmissions and transport overhead affect actual upload. Console passthrough without an encoder cannot enforce these targets.
+Low uses 60% of the Standard target, High uses twice the Standard target, and Ultra uses three times the Standard target. Caps higher than 30 fps scale the target in proportion to the cap. The encoder sends available source frames up to the selected frame rate. Resolution is the encoded output size even if the console sends a smaller source.
 
-Opus uses 20 ms packets and a shared 20–40 kbps target per listening viewer. The lowest active video tier determines the shared audio bitrate. Muting via the menu stops audio packets for that browser. If autoplay is blocked, select **Enable sound**.
+Each visible browser reports decoded frames, loss, jitter, receive bitrate, buffer delay and RTT. Auto starts at up to 720p and 30 fps with Standard video quality and can reduce resolution, frame rate, video quality, or audio quality independently of any fixed options. Congestion detection considers RTT increases relative to that route's baseline. A 9 Mbps planning budget can lower the Auto tier as viewer count grows. Fixed settings can exceed that budget. Keyframes, audio, control, retransmissions and transport overhead affect actual upload.
+
+Opus uses 20 ms packets at a target of 24, 40, or 80 kbps per listening viewer. The encoder for each quality tier is shared across viewers who use it. Low audio uses mono encoding for stereo sources. Muting via the menu stops audio packets for that browser. If autoplay is blocked, select **Enable sound**.
 
 ## Access control
 

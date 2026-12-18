@@ -2759,7 +2759,7 @@ void QmlMainWindow::grabInput()
     setCursor(Qt::ArrowCursor);
     grab_input++;
     if (session)
-        session->BlockInput(grab_input);
+        session->BlockInput(grab_input, stream_backgrounded);
 }
 
 void QmlMainWindow::releaseInput()
@@ -2770,7 +2770,19 @@ void QmlMainWindow::releaseInput()
     if (!grab_input && has_video && settings->GetHideCursor())
         setCursor(Qt::BlankCursor);
     if (session)
-        session->BlockInput(grab_input);
+        session->BlockInput(grab_input, stream_backgrounded);
+}
+
+void QmlMainWindow::setStreamBackgrounded(bool backgrounded)
+{
+    if (stream_backgrounded == backgrounded)
+        return;
+    stream_backgrounded = backgrounded;
+    if (backgrounded)
+        grabInput();
+    else
+        releaseInput();
+    requestOverlayUpdate();
 }
 
 void QmlMainWindow::requestOverlayUpdate()
@@ -5174,6 +5186,7 @@ renderer_backend_ready:
         session = s;
         stream_session_active.storeRelease(s ? 1 : 0);
         startup_video_visible_generation.fetchAndAddRelaxed(1);
+        stream_backgrounded = false;
         grab_input = 0;
         if (session)
             session->BlockInput(0);
@@ -7678,6 +7691,10 @@ bool QmlMainWindow::handleShortcut(QKeyEvent *event)
         return false;
 
     switch (event->key()) {
+    case Qt::Key_H:
+        if (session && !event->isAutoRepeat())
+            emit toggleStreamHomeRequested();
+        return session != nullptr;
     case Qt::Key_S:
         if (has_video)
             setVideoMode(videoMode() == VideoMode::Stretch ? VideoMode::Normal : VideoMode::Stretch);

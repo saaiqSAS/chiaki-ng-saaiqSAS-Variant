@@ -1333,6 +1333,30 @@ void StreamSession::RetryHaptics(quint64 generation)
 	QTimer::singleShot(retry_delays_ms[haptics_retry_attempt++], this, [this, generation] { RetryHaptics(generation); });
 }
 
+void StreamSession::ApplyInputRouting(ChiakiControllerState &state)
+{
+#if CHIAKI_ENABLE_LAN_SHARE
+	if(!keep_lan_input)
+		chiaki_controller_state_or(&state, &state, &lan_share_controller_state);
+#endif
+	if(input_block)
+	{
+		// Only unblock input after all buttons were released
+		if(input_block == 2 && !state.buttons)
+			input_block = 0;
+		else
+		{
+			chiaki_controller_state_set_idle(&state);
+			chiaki_controller_state_set_idle(&keyboard_state);
+		}
+	}
+#if CHIAKI_ENABLE_LAN_SHARE
+	// Desktop navigation while gameplay is in the background only blocks local input.
+	if(keep_lan_input)
+		chiaki_controller_state_or(&state, &state, &lan_share_controller_state);
+#endif
+}
+
 void StreamSession::DpadSendFeedbackState()
 {
 	ChiakiControllerState state;
@@ -1354,21 +1378,7 @@ void StreamSession::DpadSendFeedbackState()
 #endif
 	chiaki_controller_state_or(&state, &state, &keyboard_state);
 	chiaki_controller_state_or(&state, &state, &touch_state);
-#if CHIAKI_ENABLE_LAN_SHARE
-	chiaki_controller_state_or(&state, &state, &lan_share_controller_state);
-#endif
-
-	if(input_block)
-	{
-		// Only unblock input after all buttons were released
-		if(input_block == 2 && !state.buttons)
-			input_block = 0;
-		else
-		{
-			chiaki_controller_state_set_idle(&state);
-			chiaki_controller_state_set_idle(&keyboard_state);
-		}
-	}
+	ApplyInputRouting(state);
 	if((dpad_touch_shortcut1 || dpad_touch_shortcut2 || dpad_touch_shortcut3 || dpad_touch_shortcut4) && (!dpad_touch_shortcut1 || (state.buttons & dpad_touch_shortcut1)) && (!dpad_touch_shortcut2 || (state.buttons & dpad_touch_shortcut2)) && (!dpad_touch_shortcut3 || (state.buttons & dpad_touch_shortcut3)) && (!dpad_touch_shortcut4 || (state.buttons & dpad_touch_shortcut4)))
 	{
 		if(!dpad_regular_touch_switched)
@@ -1413,21 +1423,7 @@ void StreamSession::SendFeedbackState()
 #endif
 	chiaki_controller_state_or(&state, &state, &keyboard_state);
 	chiaki_controller_state_or(&state, &state, &touch_state);
-#if CHIAKI_ENABLE_LAN_SHARE
-	chiaki_controller_state_or(&state, &state, &lan_share_controller_state);
-#endif
-
-	if(input_block)
-	{
-		// Only unblock input after all buttons were released
-		if(input_block == 2 && !state.buttons)
-			input_block = 0;
-		else
-		{
-			chiaki_controller_state_set_idle(&state);
-			chiaki_controller_state_set_idle(&keyboard_state);
-		}
-	}
+	ApplyInputRouting(state);
 	if((dpad_touch_shortcut1 || dpad_touch_shortcut2 || dpad_touch_shortcut3 || dpad_touch_shortcut4) && (!dpad_touch_shortcut1 || (state.buttons & dpad_touch_shortcut1)) && (!dpad_touch_shortcut2 || (state.buttons & dpad_touch_shortcut2)) && (!dpad_touch_shortcut3 || (state.buttons & dpad_touch_shortcut3)) && (!dpad_touch_shortcut4 || (state.buttons & dpad_touch_shortcut4)))
 	{
 		if(!dpad_regular_touch_switched)

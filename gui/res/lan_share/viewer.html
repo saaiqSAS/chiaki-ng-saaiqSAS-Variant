@@ -43,13 +43,15 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: con
 .menuSection { padding: 12px 0; border-bottom: 1px solid #8f5cbb44; }
 .menuSection:last-child { border-bottom: 0; padding-bottom: 0; }
 .menuSection h2 { margin: 0 0 8px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: #c9a9e4; }
-#qualityStatus, #streamStats, #hostStats { display: block; font-size: 13px; color: #c3cee0; margin: 4px 0; }
+#qualityStatus, #videoTarget, #streamStats, #hostStats { display: block; font-size: 13px; color: #c3cee0; margin: 4px 0; }
 .qualityControl { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 10px 0 0; font-size: 14px; }
-#qualityLimit, #padSelect { min-width: 0; padding: 7px; font: inherit; border: 1px solid #8f5cbb88; border-radius: 7px; background: #2b203b; color: #fff; }
+#toolbar select { min-width: 0; padding: 7px; font: inherit; border: 1px solid #8f5cbb88; border-radius: 7px; background: #2b203b; color: #fff; }
+.qualityOptions { margin: 10px 0 0; padding: 0; border: 0; min-width: 0; }
+.qualityHint { color: #cbb5dd; font-size: 13px; margin: 8px 0 0; }
 .toolbarActions { display: flex; flex-wrap: wrap; gap: 6px; }
 #toolbar button { padding: 8px 11px; font: inherit; font-size: 14px; cursor: pointer; border-color: #8f5cbb88; }
 #toolbar button:hover, #toolbar button:focus-visible { background: #68418699; border-color: #c59aeb; }
-#toolbar button:focus-visible, #joinName:focus-visible, #joinButton:focus-visible, #qualityLimit:focus-visible { outline: 2px solid #d9b6f5; outline-offset: 2px; }
+#toolbar button:focus-visible, #joinName:focus-visible, #joinButton:focus-visible, #toolbar select:focus-visible { outline: 2px solid #d9b6f5; outline-offset: 2px; }
 #controlButton, #joinButton { background: #6d3e91; border-color: #b778d9; }
 #toolbar button:disabled { opacity: .5; cursor: default; }
 #status { display: block; color: #d8c9e5; font-size: 13px; }
@@ -245,18 +247,54 @@ body.spectator .controls, body.panel-open .controls { display: none; }
     </section>
     <section class="menuSection" aria-label="Stream quality">
       <h2>Stream quality</h2>
-      <span id="qualityStatus" role="status">Adaptive video</span>
+      <span id="qualityStatus" role="status">Waiting for console video</span>
+      <span id="videoTarget"></span>
       <span id="hostStats"></span>
       <span id="streamStats"></span>
-      <label class="qualityControl">Video limit
-      <select id="qualityLimit">
-        <option value="0">Auto · up to 720p</option>
-        <option value="1">Up to 540p</option>
-        <option value="2">Up to 360p</option>
-        <option value="3">Up to 240p</option>
-        <option value="4">Up to 144p</option>
-      </select>
-      </label>
+      <fieldset id="qualityOptions" class="qualityOptions" aria-label="Browser stream settings">
+        <label class="qualityControl">Resolution
+          <select id="streamHeight">
+            <option value="0">Auto</option>
+            <option value="1080">1080p</option>
+            <option value="720">720p</option>
+            <option value="540">540p</option>
+            <option value="360">360p</option>
+            <option value="240">240p</option>
+            <option value="144">144p</option>
+          </select>
+        </label>
+        <label class="qualityControl">Max frame rate
+          <select id="streamFps">
+            <option value="0">Auto</option>
+            <option value="20">20 fps</option>
+            <option value="25">25 fps</option>
+            <option value="28">28 fps</option>
+            <option value="30">30 fps</option>
+            <option value="35">35 fps</option>
+            <option value="40">40 fps</option>
+            <option value="50">50 fps</option>
+            <option value="60">60 fps</option>
+          </select>
+        </label>
+        <label class="qualityControl">Video quality
+          <select id="videoQuality">
+            <option value="0">Auto</option>
+            <option value="1">Low · use less bandwidth</option>
+            <option value="2">Standard</option>
+            <option value="3">High · sharper picture</option>
+            <option value="4">Ultra · most bandwidth</option>
+          </select>
+        </label>
+        <label class="qualityControl">Audio quality
+          <select id="audioQuality">
+            <option value="0">Auto</option>
+            <option value="1">Low · 24 kbps</option>
+            <option value="2">Medium · 40 kbps</option>
+            <option value="3">High · 80 kbps</option>
+          </select>
+        </label>
+        <p class="qualityHint">Higher video quality uses more bandwidth at the same resolution and frame rate. Auto adapts to your connection. Fixed selections stay in place.</p>
+      </fieldset>
     </section>
     <section id="inputPanel" hidden>
       <h2>Input settings</h2>
@@ -306,14 +344,31 @@ body.spectator .controls, body.panel-open .controls { display: none; }
   const status = document.getElementById('status');
   const video = document.getElementById('screen');
   const qualityStatus = document.getElementById('qualityStatus');
+  const videoTarget = document.getElementById('videoTarget');
   const streamStats=document.getElementById('streamStats'), hostStats=document.getElementById('hostStats');
-  const qualityLimit=document.getElementById('qualityLimit');
-  try { qualityLimit.selectedIndex=Math.max(0,Math.min(4,Number(localStorage.getItem('chiaki.videoLimit'))||0)); } catch {}
-  const playback=()=>({limit:qualityLimit.selectedIndex,audio:soundWanted});
-  qualityLimit.onchange=()=>{
-    try { localStorage.setItem('chiaki.videoLimit',qualityLimit.value); } catch {}
-    if(connected) command({type:'playback',...playback()});
+  const qualityFields={
+    height:document.getElementById('streamHeight'),
+    fps:document.getElementById('streamFps'),
+    videoQuality:document.getElementById('videoQuality'),
+    audioQuality:document.getElementById('audioQuality')
   };
+  function restoreQuality() {
+    try {
+      const saved=JSON.parse(localStorage.getItem('chiaki.playback') || 'null');
+      if(saved && saved.source!=='host') {
+        for(const [key,select] of Object.entries(qualityFields))
+          if(Array.from(select.options).some(option=>option.value===String(saved[key]))) select.value=String(saved[key]);
+      }
+    } catch {}
+  }
+  restoreQuality();
+  const qualityValues=()=>Object.fromEntries(Object.entries(qualityFields).map(([key,select])=>[key,Number(select.value)]));
+  const playback=()=>({settings:qualityValues(),audio:soundWanted});
+  function changeQuality() {
+    try { localStorage.setItem('chiaki.playback',JSON.stringify(qualityValues())); } catch {}
+    if(connected) command({type:'playback',...playback()});
+  }
+  for(const select of Object.values(qualityFields)) select.onchange=changeQuality;
   const state = {buttons:0,lx:0,ly:0,rx:0,ry:0,l2:0,r2:0};
   const controls = document.getElementById('controls');
   const activePointers = new Set();
@@ -443,6 +498,7 @@ body.spectator .controls, body.panel-open .controls { display: none; }
     try { sessionStorage.setItem('chiaki.viewerName',joinedName); } catch {}
     joinOverlay.hidden=true; menu.inert=false; main.inert=false; ownerBadge.hidden=false;
     joinButton.disabled=false; joinError.textContent='';
+    setToolbarOpen(true);
   }
   joinForm.onsubmit=e=>{
     e.preventDefault();
@@ -498,7 +554,7 @@ body.spectator .controls, body.panel-open .controls { display: none; }
   document.getElementById('refresh').onclick = () => command({type:'app_list'});
   disconnect.onclick = () => command({type:'app_disconnect'});
   function closePeer() {
-    streamStats.textContent=hostStats.textContent='';
+    streamStats.textContent=hostStats.textContent=videoTarget.textContent='';
     retryVideo.textContent='Retry video'; retryVideo.title='';
     previousChannel=null;
     previousVideoStats=null; lastReport=0;
@@ -583,7 +639,11 @@ body.spectator .controls, body.panel-open .controls { display: none; }
       } else if(msg.type==='control_state') {
         updateControl(msg.hasControl, msg.hasOwner, msg.viewers, msg.generation, msg.ownerName || '');
       } else if(msg.type==='quality_level') {
-        qualityStatus.textContent=msg.height ? 'Adaptive video · up to '+msg.height+'p / 30 fps' : 'Console video passthrough';
+        qualityStatus.textContent=msg.height ?
+          msg.height+'p ('+(msg.autoHeight?'Auto':'Fixed')+') · max '+msg.fps+' fps ('+(msg.autoFps?'Auto':'Fixed')+') · audio '+msg.audioKbps+' kbps ('+(msg.autoAudio?'Auto':'Fixed')+')' :
+          'Waiting for console video';
+        const targetRate=msg.videoKbps >= 1000 ? (msg.videoKbps/1000).toLocaleString(undefined,{maximumFractionDigits:2})+' Mbps' : msg.videoKbps+' kbps';
+        videoTarget.textContent=msg.videoKbps ? 'Target video bitrate: '+targetRate+' ('+(msg.autoVideo?'Auto':'Fixed')+')' : '';
       } else if(msg.type==='encoder') {
         hostStats.textContent=msg.name+' · Host processing '+msg.ms+' ms';
       } else if(msg.type==='app_state') {

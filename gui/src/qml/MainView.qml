@@ -28,10 +28,20 @@ Pane {
     Keys.onUpPressed: hostsView.selectNextHost(-1)
     Keys.onDownPressed: hostsView.selectNextHost(1)
     Keys.onMenuPressed: settingsButton.clicked()
-    Keys.onReturnPressed: if (hostsView.currentItem) hostsView.currentItem.connectToHost()
+    Keys.onReturnPressed: {
+        if (root.streamInBackground)
+            root.resumeGameplay();
+        else if (hostsView.currentItem)
+            hostsView.currentItem.connectToHost();
+    }
     Keys.onYesPressed: if (hostsView.currentItem) hostsView.currentItem.wakeUpHost()
     Keys.onNoPressed: if (hostsView.currentItem) hostsView.currentItem.deleteHost()
-    Keys.onEscapePressed: root.showConfirmDialog(qsTr("Quit"), qsTr("Are you sure you want to quit?"), () => Qt.quit())
+    Keys.onEscapePressed: {
+        if (Chiaki.session)
+            Chiaki.window.close();
+        else
+            root.showConfirmDialog(qsTr("Quit"), qsTr("Are you sure you want to quit?"), () => Qt.quit());
+    }
     Keys.onPressed: (event) => {
         if (event.modifiers)
             return;
@@ -127,7 +137,7 @@ Pane {
                 font.pixelSize: 23
                 helpText: qsTr("Quit Chiaki")
                 Accessible.name: qsTr("Quit Chiaki")
-                onClicked: Qt.quit()
+                onClicked: Chiaki.session ? Chiaki.window.close() : Qt.quit()
             }
 
             Rectangle {
@@ -188,7 +198,7 @@ Pane {
                     MenuItem {
                         text: qsTr("Quit Chiaki")
                         visible: toolBar.width < 460
-                        onTriggered: Qt.quit()
+                        onTriggered: Chiaki.session ? Chiaki.window.close() : Qt.quit()
                     }
                 }
             }
@@ -283,10 +293,44 @@ Pane {
         }
     }
 
+    Rectangle {
+        id: activeStreamBar
+        anchors {
+            top: toolBar.bottom
+            left: parent.left
+            right: parent.right
+            topMargin: visible ? 8 : 0
+            leftMargin: 18
+            rightMargin: 24
+        }
+        visible: root.streamInBackground && !!Chiaki.session
+        height: visible ? activeStreamLayout.implicitHeight + 12 : 0
+        radius: 9
+        color: "#352645"
+        border.color: "#765096"
+
+        RowLayout {
+            id: activeStreamLayout
+            anchors.fill: parent
+            anchors.margins: 6
+            Label {
+                Layout.fillWidth: true
+                Layout.leftMargin: 6
+                text: qsTr("Remote Play is active")
+                color: "#f6edff"
+                elide: Text.ElideRight
+            }
+            Button {
+                text: qsTr("Resume gameplay")
+                onClicked: root.resumeGameplay()
+            }
+        }
+    }
+
     RowLayout {
         id: listHeading
         anchors {
-            top: toolBar.bottom
+            top: activeStreamBar.bottom
             left: parent.left
             right: parent.right
             leftMargin: 18
@@ -311,7 +355,7 @@ Pane {
             Label {
                 id: versionText
                 anchors.centerIn: parent
-                text: "v1.2.0"
+                text: "v" + Qt.application.version
                 font.pixelSize: 12
                 font.bold: true
                 color: "#e9d2fa"
@@ -478,6 +522,8 @@ Pane {
             onClicked: connectToHost()
 
             function connectToHost() {
+                if (Chiaki.session)
+                    return;
                 if (modelData.discovered)
                     Chiaki.connectToHost(index, modelData.name)
                 else

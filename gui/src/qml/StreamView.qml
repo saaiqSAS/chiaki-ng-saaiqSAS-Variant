@@ -17,7 +17,7 @@ Item {
     property list<Item> restoreFocusItems
     readonly property bool useSeparateMenuWindow: Chiaki.window.runtimeRendererBackend === 1
     readonly property int streamMenuHeight: 200
-    readonly property bool streamStatsVisible: Chiaki.settings.showStreamStats && Chiaki.session && !(menuController.open || menuController.closing) && !sessionLoading && !sessionError && !(Chiaki.settings.audioVideoDisabled & 0x02)
+    readonly property bool streamStatsVisible: !root.streamInBackground && Chiaki.settings.showStreamStats && Chiaki.session && !(menuController.open || menuController.closing) && !sessionLoading && !sessionError && !(Chiaki.settings.audioVideoDisabled & 0x02)
     property int separateMenuX: 0
     property int separateMenuY: 0
     property int separateMenuWidth: 0
@@ -68,6 +68,7 @@ Item {
 
     function updateOverlayInteractionActive() {
         Chiaki.window.setOverlayInteractionActive(
+            root.streamInBackground ||
             menuController.open ||
             menuController.closing ||
             sessionStopDialogActive ||
@@ -75,6 +76,19 @@ Item {
             sessionPinDialogActive ||
             separateSessionPinWindow.visible
         );
+    }
+
+    function visitChiakiHome() {
+        if (!root.canVisitHomeDuringStream || sessionStopDialogActive || sessionPinDialogActive ||
+                separateSessionStopWindow.visible || separateSessionPinWindow.visible)
+            return;
+        menuController.closeImmediately();
+        root.visitHomeDuringStream();
+    }
+
+    Connections {
+        target: root
+        function onStreamInBackgroundChanged() { view.updateOverlayInteractionActive(); }
     }
 
     StackView.onActivating: {
@@ -137,6 +151,15 @@ Item {
             closing = true;
             open = false;
             view.releaseInput();
+            view.updateOverlayInteractionActive();
+        }
+
+        function closeImmediately() {
+            if (open) {
+                open = false;
+                view.releaseInput();
+            }
+            closing = false;
             view.updateOverlayInteractionActive();
         }
     }
@@ -471,6 +494,22 @@ Item {
                 }
             }
 
+            ToolButton {
+                id: chiakiHomeButton
+                anchors.top: parent.top
+                anchors.topMargin: 8
+                anchors.left: parent.left
+                anchors.leftMargin: 30
+                visible: !!Chiaki.session?.connected
+                text: qsTr("Chiaki Home")
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Go to Chiaki home (Ctrl+H)")
+                KeyNavigation.down: closeButton
+                Keys.onReturnPressed: clicked()
+                Keys.onEscapePressed: menuController.close()
+                onClicked: view.visitChiakiHome()
+            }
+
             RowLayout {
                 anchors {
                     left: parent.left
@@ -494,6 +533,7 @@ Item {
                             root.showMainView();
                     }
                     KeyNavigation.right: volumeSlider
+                    KeyNavigation.up: chiakiHomeButton
                     Keys.onReturnPressed: clicked()
                     Keys.onEscapePressed: menuController.close()
                 }
@@ -901,6 +941,7 @@ Item {
             root.openPlaceboSettings();
         }
         onMainViewRequested: root.showMainView()
+        onHomeDuringStreamRequested: view.visitChiakiHome()
         onCloseAnimationFinished: {
             if (view.hostWindow)
                 view.hostWindow.requestActivate();
@@ -1223,6 +1264,8 @@ Item {
 
         function onSessionChanged() {
             if (!Chiaki.session) {
+                if (root.streamInBackground || !view.visible)
+                    return;
                 if (errorTitleLabel.text)
                     closeTimer.start();
                 else
@@ -1236,6 +1279,10 @@ Item {
         }
 
         function onSessionError(title, text) {
+            if (root.streamInBackground) {
+                root.showInfoDialog(title, text);
+                return;
+            }
             sessionError = true;
             sessionLoading = false;
             errorTitleLabel.text = title;
@@ -1247,6 +1294,8 @@ Item {
             if (sessionPinDialog.opened || separateSessionPinWindow.visible)
                 return;
             menuController.close();
+            if (root.streamInBackground)
+                root.resumeGameplay();
             if (useSeparateMenuWindow)
                 separateSessionPinWindow.visible = true;
             else
@@ -1258,6 +1307,8 @@ Item {
             if (sessionStopDialog.opened || separateSessionStopWindow.visible)
                 return;
             menuController.close();
+            if (root.streamInBackground)
+                root.resumeGameplay();
             if (useSeparateMenuWindow)
                 separateSessionStopWindow.visible = true;
             else
@@ -1280,10 +1331,17 @@ Item {
         }
 
         function onMenuRequested() {
-            if (sessionPinDialog.opened || sessionStopDialog.opened || separateSessionPinWindow.visible || separateSessionStopWindow.visible)
+            if (root.streamInBackground || sessionPinDialog.opened || sessionStopDialog.opened || separateSessionPinWindow.visible || separateSessionStopWindow.visible)
                 return;
             menuController.toggle();
             Chiaki.window.requestOverlayUpdate();
+        }
+
+        function onToggleStreamHomeRequested() {
+            if (root.streamInBackground)
+                root.resumeGameplay();
+            else
+                view.visitChiakiHome();
         }
     }
     Connections {

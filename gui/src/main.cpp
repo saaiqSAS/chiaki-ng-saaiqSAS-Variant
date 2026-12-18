@@ -98,7 +98,7 @@ int real_main(int argc, char *argv[])
 
 	QGuiApplication::setOrganizationName("Chiaki");
 	QGuiApplication::setApplicationName("Chiaki");
-	QGuiApplication::setApplicationVersion(CHIAKI_VERSION);
+	QGuiApplication::setApplicationVersion(CHIAKI_VARIANT_VERSION);
 	QGuiApplication::setApplicationDisplayName("chiaki-ng saaiqSAS Variant");
 	// Configure portable settings before any Qt application internals can create
 	// QSettings. Resolve the executable path independently of the launch working dir.

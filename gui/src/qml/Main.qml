@@ -9,6 +9,9 @@ Item {
     id: root
     property list<Item> restoreFocusItems
     property bool initialAsk: false
+    property bool streamInBackground: false
+    readonly property bool canVisitHomeDuringStream: !!Chiaki.session?.connected && stack.depth === 1 &&
+        !displaySettingsRect.opacity && !placeboSettingsRect.opacity && !colorMappingSettingsRect.opacity
     readonly property bool preferSeparateStreamSettingsWindows: Chiaki.window.runtimeRendererBackend === 1 && Chiaki.session
     property bool useSeparateStreamSettingsWindows: false
     Material.theme: Material.Dark
@@ -112,6 +115,12 @@ Item {
     }
 
     function showMainView() {
+        if (streamInBackground) {
+            streamInBackground = false;
+            Chiaki.window.setStreamBackgrounded(false);
+            stack.replace(stack.get(0), mainViewComponent, {}, StackView.Immediate);
+            return;
+        }
         if(displaySettingsRect.opacity) {
             displaySettingsRect.opacity = 0.0;
             const loader = useSeparateStreamSettingsWindows ? separateDisplaySettingsLoader : displaySettingsLoader;
@@ -141,6 +150,22 @@ Item {
 
     function showStreamView() {
         stack.replace(stack.get(0), streamViewComponent);
+    }
+
+    function visitHomeDuringStream() {
+        if (!canVisitHomeDuringStream || streamInBackground)
+            return;
+        streamInBackground = true;
+        Chiaki.window.setStreamBackgrounded(true);
+        stack.push(mainViewComponent, {}, StackView.Immediate);
+    }
+
+    function resumeGameplay() {
+        if (!streamInBackground || !Chiaki.session)
+            return;
+        stack.pop(stack.get(0), StackView.Immediate);
+        Chiaki.window.setStreamBackgrounded(false);
+        streamInBackground = false;
     }
 
     function showPsnView() {
@@ -251,7 +276,7 @@ Item {
 
     Pane {
         anchors.fill: parent
-        visible: !Chiaki.session || (!Chiaki.window.hasVideo && !Chiaki.window.keepVideo)
+        visible: root.streamInBackground || !Chiaki.session || (!Chiaki.window.hasVideo && !Chiaki.window.keepVideo)
         background: Rectangle { color: Material.background }
     }
 
@@ -524,8 +549,10 @@ Item {
         target: Chiaki
 
         function onSessionChanged() {
-            if (Chiaki.session)
+            if (Chiaki.session && !root.streamInBackground)
                 root.showStreamView();
+            else if (!Chiaki.session && root.streamInBackground)
+                root.showMainView();
         }
 
         function onShowPsnView() {

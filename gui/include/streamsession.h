@@ -180,6 +180,7 @@ class StreamSession : public QObject
 #endif
 		bool allow_unmute;
 		int input_block;
+		bool keep_lan_input = false;
 		QString host;
 		int audio_volume;
 		double measured_bitrate = 0;
@@ -392,7 +393,15 @@ class StreamSession : public QObject
 		void SetLanShareControllerState(quint32 buttons, int left_x, int left_y, int right_x, int right_y, int l2, int r2);
 #endif
 
-		void BlockInput(bool block) { input_block = block ? 1 : 2; SendFeedbackState(); }
+		void BlockInput(bool block, bool keep_lan = false)
+		{
+			input_block = block ? 1 : 2;
+			keep_lan_input = keep_lan;
+			SendFeedbackState();
+		}
+
+	private:
+		void ApplyInputRouting(ChiakiControllerState &state);
 
 	signals:
 		void FfmpegFrameAvailable();

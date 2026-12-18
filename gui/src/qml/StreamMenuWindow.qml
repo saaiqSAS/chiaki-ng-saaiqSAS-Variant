@@ -16,6 +16,7 @@ Window {
     signal displaySettingsRequested()
     signal placeboSettingsRequested()
     signal mainViewRequested()
+    signal homeDuringStreamRequested()
     signal closeAnimationFinished()
 
     visible: open || closing
@@ -83,6 +84,22 @@ Window {
             color: "#2b2b2b"
         }
 
+        ToolButton {
+            id: chiakiHomeButton
+            anchors.top: parent.top
+            anchors.topMargin: 8
+            anchors.left: parent.left
+            anchors.leftMargin: 30
+            visible: !!Chiaki.session?.connected
+            text: qsTr("Chiaki Home")
+            ToolTip.visible: hovered
+            ToolTip.text: qsTr("Go to Chiaki home (Ctrl+H)")
+            KeyNavigation.down: closeButton
+            Keys.onReturnPressed: clicked()
+            Keys.onEscapePressed: streamMenuWindow.closeRequested()
+            onClicked: streamMenuWindow.homeDuringStreamRequested()
+        }
+
         RowLayout {
             anchors {
                 left: parent.left
@@ -107,6 +124,7 @@ Window {
                         streamMenuWindow.mainViewRequested();
                 }
                 KeyNavigation.right: volumeSlider
+                KeyNavigation.up: chiakiHomeButton
                 Keys.onReturnPressed: clicked()
                 Keys.onEscapePressed: streamMenuWindow.closeRequested()
             }

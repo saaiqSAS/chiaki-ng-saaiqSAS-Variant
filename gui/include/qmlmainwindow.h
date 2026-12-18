@@ -148,6 +148,7 @@ public:
 
     Q_INVOKABLE void grabInput();
     Q_INVOKABLE void releaseInput();
+    Q_INVOKABLE void setStreamBackgrounded(bool backgrounded);
     Q_INVOKABLE void requestOverlayUpdate();
     Q_INVOKABLE void setOverlayInteractionActive(bool active);
     Q_INVOKABLE void setStatsOverlayActive(bool active);
@@ -177,6 +178,7 @@ signals:
     void zoomFactorChanged();
     void videoPresetChanged();
     void menuRequested();
+    void toggleStreamHomeRequested();
     void directStreamChanged();
     void queueDepthAverageChanged();
     void pendingFrameAgeChanged();
@@ -312,6 +314,7 @@ private:
     QAtomicInteger<int> ui_priority_update_pending = 0;
     QAtomicInteger<int> overlay_interaction_active = 0;
     bool keep_video = false;
+    bool stream_backgrounded = false;
     RenderBackend render_backend = RenderBackend::Vulkan;
     int grab_input = 0;
     int dropped_frames = 0;

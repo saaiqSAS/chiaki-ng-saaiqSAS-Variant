@@ -85,7 +85,7 @@ struct Encoder {
     QByteArray headers;
     ~Encoder() { sws_freeContext(scale); }
 
-    bool open(int width, int height, int level, bool vp8, bool quickSync)
+    bool open(int width, int height, int profile, bool vp8, bool quickSync)
     {
         const auto *type = quickSync ? avcodec_find_encoder_by_name("h264_qsv") : softwareEncoder(vp8);
         if(!type || !scaled || !codec.packet) return false;
@@ -95,13 +95,14 @@ struct Encoder {
         c->width = width;
         c->height = height;
         c->pix_fmt = quickSync ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P;
-        c->time_base = {1,30};
-        c->framerate = {30,1};
-        c->gop_size = 60;
+        const int fps = Video::Fps(profile);
+        c->time_base = {1,fps};
+        c->framerate = {fps,1};
+        c->gop_size = fps * 2;
         c->max_b_frames = 0;
         c->thread_count = height >= 540 ? 2 : 1;
         c->flags |= AV_CODEC_FLAG_LOW_DELAY;
-        c->bit_rate = Video::Rates[level];
+        c->bit_rate = Video::TargetRate(profile);
         c->rc_max_rate = c->bit_rate;
         // A small VBV reservoir limits the keyframe bursts replicated to every viewer.
         c->rc_buffer_size = c->bit_rate / (vp8 ? 5 : 10);
@@ -122,9 +123,9 @@ struct Encoder {
             opt("preset","superfast");
             opt("tune","zerolatency");
             opt("profile","baseline");
-            opt("level","3.1");
             opt("forced-idr","1");
-            opt("crf","22");
+            static constexpr std::array crf{"27", "22", "19", "16"};
+            opt("crf",crf[Video::QualityIndex(profile)]);
             opt("x264-params","repeat-headers=1:annexb=1:scenecut=0");
         }
         if(avcodec_open2(c,type,nullptr)<0) return false;
@@ -134,7 +135,7 @@ struct Encoder {
         return av_frame_get_buffer(scaled.get(),32)>=0;
     }
 
-    bool encode(const Picture &pic, int level, bool vp8, bool force, const Video::Output &publish)
+    bool encode(const Picture &pic, int profile, bool vp8, bool force, const Video::Output &publish)
     {
         auto *c = codec.ctx;
         auto *f = pic.frame.get();
@@ -168,7 +169,7 @@ struct Encoder {
             }
             av_packet_unref(p);
             const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-pic.arrival).count();
-            publish({std::move(bytes),pic.timestamp,level,vp8,key,hardware,static_cast<int>(ms)});
+            publish({std::move(bytes),pic.timestamp,profile,vp8,key,hardware,static_cast<int>(ms)});
         }
         return status==AVERROR(EAGAIN);
     }
@@ -194,7 +195,7 @@ struct LanVideoAdaptive::Impl {
     const bool h264Decoder=avcodec_find_decoder(AV_CODEC_ID_H264)!=nullptr;
     const bool hevcDecoder=avcodec_find_decoder(AV_CODEC_ID_HEVC)!=nullptr;
     std::atomic<bool> available[2]{{false},{false}};
-    std::atomic<unsigned> targets{0}, force{0};
+    LayerMask targets, force; // Guarded by mutex.
     std::mutex mutex;
     std::condition_variable wake;
     unsigned generation=0;
@@ -248,7 +249,7 @@ struct LanVideoAdaptive::Impl {
         if(!info.sps.isEmpty()) sps=info.sps;
         if(!info.pps.isEmpty()) pps=info.pps;
         if(!info.vps.isEmpty()) vps=info.vps;
-        if(!targets.load()) return;
+        if(targets.none()) return;
         // Compressed frames depend on their predecessors. On overload restart
         // from an IDR, never discard individual reference frames.
         const bool restart=changed || queue.size()>=8 ||
@@ -275,7 +276,6 @@ struct LanVideoAdaptive::Impl {
         auto *&ctx=decoderState.ctx;
         auto *packet=decoderState.packet;
         unsigned current=~0u;
-        Clock::time_point next{};
         for(;;) {
             Sample sample;
             {
@@ -287,7 +287,6 @@ struct LanVideoAdaptive::Impl {
             if(sample.generation!=current) {
                 avcodec_free_context(&ctx);
                 current=sample.generation;
-                next={};
                 const auto *type=avcodec_find_decoder(sample.hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
                 ctx=avcodec_alloc_context3(type);
                 if(!ctx || !packet) break;
@@ -303,15 +302,11 @@ struct LanVideoAdaptive::Impl {
             for(;;) {
                 Frame frame=own(av_frame_alloc());
                 if(!frame || avcodec_receive_frame(ctx,frame.get())<0) break;
-                const auto now=sample.arrival;
-                if(next!=Clock::time_point{} && now+std::chrono::milliseconds(8)<next) continue;
-                if(next==Clock::time_point{} || now>next+std::chrono::milliseconds(40)) next=now;
-                next+=std::chrono::microseconds(33333);
                 std::lock_guard<std::mutex> lock(mutex);
                 if(current!=generation) continue;
-                for(int i=0;i<2;++i) if(targets.load() & (((1u<<Levels)-1)<<(i*Levels))) {
+                for(int i=0;i<2;++i) if(laneActive(i)) {
                     // A slow encoder can retain at most one pending picture.
-                    lanes[i].latest={frame,current,sample.timestamp,now};
+                    lanes[i].latest={frame,current,sample.timestamp,sample.arrival};
                     lanes[i].wake.notify_one();
                 }
             }
@@ -319,53 +314,70 @@ struct LanVideoAdaptive::Impl {
         for(int i=0;i<2;++i) if(available[i].exchange(false)) failed(i);
     }
 
+    bool laneActive(bool vp8) const
+    {
+        return (vp8 ? targets >> Profiles : targets << Profiles).any();
+    }
+
     void encodeLoop(bool vp8)
     {
         Lane &lane=lanes[vp8];
-        std::unique_ptr<Encoder> encoders[Levels];
+        std::array<std::unique_ptr<Encoder>, Profiles> encoders;
+        std::array<Clock::time_point, Profiles> next{};
         unsigned current=~0u;
         bool allowHardware=!vp8 && qgetenv("CHIAKI_LAN_ENCODER")!="software" &&
                            avcodec_find_encoder_by_name("h264_qsv");
-        const unsigned laneMask=((1u<<Levels)-1)<<(vp8 ? Levels : 0);
         for(;;) {
             Picture pic;
+            LayerMask active, idrs;
             {
                 std::unique_lock<std::mutex> lock(mutex);
                 lane.wake.wait(lock,[&]{ return stopping || lane.latest.frame || current!=generation ||
-                    (!(targets.load()&laneMask) && std::any_of(std::begin(encoders),std::end(encoders),
+                    (!laneActive(vp8) && std::any_of(encoders.begin(),encoders.end(),
                         [](const auto &encoder){return bool(encoder);})); });
                 if(stopping) return;
-                pic=std::move(lane.latest);
-                const bool reset=current!=generation || !(targets.load()&laneMask);
+                if(current!=generation || !laneActive(vp8)) {
+                    for(auto &encoder:encoders) encoder.reset();
+                    next.fill({});
+                }
                 current=generation;
-                lock.unlock();
-                if(reset) for(auto &encoder:encoders) encoder.reset();
-                if(!pic.frame || pic.generation!=current) continue;
+                pic=std::move(lane.latest);
+                active=targets;
+                idrs=force;
             }
-            const auto &source=*pic.frame;
-            for(int level=0;level<Levels;++level) {
-                auto &encoder=encoders[level];
-                const auto mask=Mask(vp8,level);
-                if(!(targets.load()&mask)) { encoder.reset(); continue; }
-                const int height=std::min(source.height,Heights[level])&~1;
-                if(height<2 || source.width<2) continue;
-                const int width=std::max(2,int(int64_t(source.width)*height/source.height)&~1);
-                if(encoder && (encoder->codec.ctx->width!=width || encoder->codec.ctx->height!=height))
-                    encoder.reset();
-                const bool idr=(force.fetch_and(~mask)&mask)!=0;
+            for(int profile=0;profile<Profiles;++profile) {
+                auto &encoder=encoders[profile];
+                const int layer=Layer(vp8,profile);
+                if(!active.test(layer)) { encoder.reset(); next[profile]={}; continue; }
+                if(!pic.frame || pic.generation!=current) continue;
+                const auto period=std::chrono::microseconds(1000000 / Fps(profile));
+                const auto now=pic.arrival;
+                auto &deadline=next[profile];
+                // Allow small arrival jitter while keeping the configured long-run FPS cap.
+                if(deadline!=Clock::time_point{} && now+period/5<deadline) continue;
+                if(deadline==Clock::time_point{} || now>=deadline+period) deadline=now;
+                deadline+=period;
+                const int level=Level(profile);
+                const int height=Heights[level], width=Widths[level];
+                const bool idr=idrs.test(layer);
+                if(idr) {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    force.reset(layer);
+                }
                 for(;;) {
-                    const bool hw=allowHardware && height>=540;
+                    const bool hw=allowHardware && height>=540 && (!encoder || encoder->hardware);
                     if(!encoder) {
                         encoder=std::make_unique<Encoder>();
-                        if(!encoder->open(width,height,level,vp8,hw)) encoder.reset();
+                        if(!encoder->open(width,height,profile,vp8,hw)) encoder.reset();
                     }
-                    if(encoder && encoder->encode(pic,level,vp8,idr,[&](const Packet &p){
+                    const bool triedHardware=encoder ? encoder->hardware : hw;
+                    if(encoder && encoder->encode(pic,profile,vp8,idr,[&](const Packet &p){
                         { std::lock_guard<std::mutex> lock(mutex);
-                          if(stopping || generation!=current || !(targets.load()&mask)) return; }
+                          if(stopping || generation!=current || !targets.test(layer)) return; }
                         output(p);
                     })) break;
                     encoder.reset();
-                    if(hw) { allowHardware=false; continue; }
+                    if(triedHardware) { allowHardware=false; continue; }
                     available[vp8]=false;
                     failed(vp8);
                     return;
@@ -388,17 +400,22 @@ void LanVideoAdaptive::Reset()
     std::lock_guard<std::mutex> lock(impl->mutex);
     impl->invalidate();
     impl->sps.clear(); impl->pps.clear(); impl->vps.clear();
-    impl->targets=0; impl->force=0;
+    impl->targets.reset(); impl->force.reset();
     for(auto &lane:impl->lanes) lane.wake.notify_one();
 }
-void LanVideoAdaptive::SetTargets(unsigned mask)
+void LanVideoAdaptive::SetTargets(const LayerMask &mask)
 {
     std::lock_guard<std::mutex> lock(impl->mutex);
-    const auto old=impl->targets.exchange(mask);
-    if(!mask && old) impl->invalidate();
+    if(mask.none() && impl->targets.any()) impl->invalidate();
+    impl->targets=mask;
+    impl->force &= mask;
     for(auto &lane:impl->lanes) lane.wake.notify_one();
 }
-void LanVideoAdaptive::ForceKeyframe(unsigned mask) { impl->force.fetch_or(mask); }
+void LanVideoAdaptive::ForceKeyframe(const LayerMask &mask)
+{
+    std::lock_guard<std::mutex> lock(impl->mutex);
+    impl->force |= mask;
+}
 void LanVideoAdaptive::Submit(const uint8_t *data,size_t size,bool hevc,uint32_t timestamp)
 {
     if(data && size && size<=16*1024*1024) impl->submit(data,size,hevc,timestamp);
