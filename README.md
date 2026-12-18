@@ -1,92 +1,98 @@
-# chiaki-ng saaiqSAS Variant
+# Chiaki-ng saaiqSAS Variant
 
-A modified [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng) client for PlayStation Remote Play. This variant adds LAN browser streaming and shared controls, along with a refreshed desktop interface and portable Windows support.
+**Play your PlayStation through Chiaki, then share that Remote Play session with browsers on your local network.**
 
-## What's included
+This is a modified version of [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng). Chiaki runs on a Windows PC and connects to your PS4 or PS5. A phone, tablet, laptop, or another PC on the same LAN can open the address shown in Chiaki to watch and play in a browser. No separate Chiaki installation is needed on the browser device.
 
-### Browser streaming
+The browser sharing idea was inspired by [PS4Upload](https://github.com/phantomptr/ps4upload). This is an independent chiaki-ng fork: it uses Chiaki's normal Remote Play connection and does **not** require a jailbroken console or the PS4Upload software.
 
-- Stream an active Chiaki Remote Play session to browsers on the local network using WebRTC.
-- Hear shared game audio through an Opus stream. Use **Enable sound** in the browser menu if autoplay is blocked.
-- Let multiple browsers watch the same session without opening additional Remote Play connections to the console.
-- Transfer control between viewers with **Get control**. The previous controller becomes a spectator and can keep watching.
-- Enter a short name when joining. Every viewer sees who currently holds control.
-- Play with touch controls, a keyboard, or an Xbox, DualShock 4 or DualSense controller connected to the browser device. The responsive layout adapts to smaller screens.
-- On-screen controls appear when touching the screen or hovering the video with a mouse. Keyboard and gamepad input keep them hidden.
-- Rebind keyboard keys and configure nonstandard gamepads under **Input settings** in the browser menu.
-- Target 30 fps for browser video. Each viewer adapts independently from 720p down to 144p. Choose a lower **Video limit** in the menu to save bandwidth.
-- Reduce video and audio bitrates together when connections weaken. Audio uses 20 ms Opus packets, and stale media is dropped to limit latency.
-- Open the browser menu for fullscreen, console selection, connection and disconnection controls.
-- Connect using the host PC's IP address without a pairing code.
+## How this fork differs from chiaki-ng
 
-### Desktop improvements
+The original chiaki-ng is a PlayStation Remote Play client. This variant adds a browser sharing layer around **one** Chiaki session:
 
-- A refreshed home screen with a compact toolbar and **saaiqSAS Variant** wordmark.
-- Updated console cards and a scrollable console list.
-- Quick profile switching from the home screen.
-- Improved LAN address display and a copy-link button.
-- Fixes for the stale stream image appearing behind settings after disconnecting.
+| Feature | What it does |
+| --- | --- |
+| Browser video and audio | Watch the active Remote Play session from other devices on your LAN. |
+| Multiple viewers | Several browsers can watch the same session while Chiaki keeps one connection to the PlayStation. |
+| Shared control | One browser controls at a time. Another viewer can select **Get control**; the previous controller keeps watching. |
+| Named viewers | Enter a name when joining so everyone can see who currently has control. |
+| Browser input | Use touch controls, keyboard, or a browser-supported Xbox, DualShock 4, or DualSense controller. |
+| Chiaki controls in the browser | Connect to a paired console, disconnect, and manage the session from the **☰** menu. |
+| Adaptive streaming | The browser stream aims for 30 fps and can lower resolution and bitrate when a viewer's connection weakens. You can also set a video limit manually. |
+| Desktop improvements | Updated home and settings screens, a scrollable console list, quick profile switching, and a prominent LAN address. |
 
-### Windows portable mode
+## Quick start: Windows and LAN
 
-The portable package includes `portable.txt` beside `chiaki.exe`. When the marker is present, settings, logs and the LAN address are stored in the adjacent `data/` directory. Keep this directory private when sharing the package.
+You need a PS4 or PS5 set up for Remote Play, a **Windows x86_64** PC to run Chiaki, and browser devices on the same local network. The PC must stay on while others are watching.
 
-## Getting started
+1. Download this fork's Windows ZIP from [Releases](https://github.com/saaiqSAS/chiaki-ng-saaiqSAS-Varient/releases) and extract the **whole ZIP** to a folder.
+2. Run `chiaki.exe`. Allow local network access if Windows Firewall asks.
+3. Register your PlayStation in Chiaki if you have not already, then connect to it as you normally would. The console must be registered in the **PC app**, not in each browser.
+4. Find the **LAN browser address** on Chiaki's home screen. On another device connected to the same LAN, type that address into a browser. You can use **Copy link** if it is easier.
+5. Enter a viewer name. Video should start; if the browser blocks sound, open **☰** and select **Enable sound**.
+6. To play, open **☰ → Get control**. Everyone else can continue watching. A new viewer can take control from the same menu.
 
-1. Extract the Windows portable package to a folder.
-2. Launch `chiaki.exe`.
-3. Register your PlayStation and start Remote Play as usual.
-4. Open the LAN address shown in Chiaki on a browser connected to the same network.
-5. Enter a display name and select **Get control** to play. Other viewers can continue watching.
+The displayed address is the one to use. Usually it looks like `http://192.168.1.100`; if port 80 is busy, Chiaki tries port 8080 and the address will include `:8080`. There is no pairing code. The address is the **PC's** LAN address, not the PlayStation's address.
 
-### Playing over Tailscale
+### Playing and managing the session
 
-Use a trusted tailnet and restrict access to the intended players. Run `tailscale ip -4` on the host and open that address in the browser with the same scheme and port as the LAN link. For HTTPS, the certificate must cover the Tailscale address. Check [Tailscale connection types](https://tailscale.com/docs/reference/connection-types) with `tailscale ping <host-address>` from each viewer. A direct route usually gives the lowest delay. Never expose the sharing port to the public internet.
+- **Touch:** On-screen controls appear when you touch the stream. On a computer, hover the video with a mouse to show them.
+- **Keyboard:** Arrow keys move the D-pad; WASD moves the left stick. Open **☰ → Input settings** to view or change the other bindings.
+- **Gamepad:** Connect the controller to the **browser device**, open the page, and press a controller button. Browser gamepads on a LAN address generally need HTTPS; see [Enable HTTPS for browser gamepads](#enable-https-for-browser-gamepads).
+- **Session actions:** Open **☰ → Chiaki controls** to view paired consoles and connect or disconnect. The viewer holding control can use these actions.
+- **Picture quality:** Leave **Video limit** on Auto to start. If playback stutters, choose 540p or 360p in **☰ → Stream quality**. Each viewer can set their own limit.
 
-Start with **Auto**. The browser menu shows frame rate, media bitrate, round-trip time (RTT), video jitter buffer delay, packet loss and the host's latest processing time. These numbers describe different parts of playback. A steady high RTT mostly reflects the route. If the buffer or packet loss rises, try a 540p or 360p limit. Muting sound in the menu stops outgoing audio to that viewer. If a network interruption leaves playback behind, **Resync stream** briefly reconnects just that browser to clear its buffers.
+## Enable HTTPS for browser gamepads
 
-### Keyboard and gamepads
+Browsers may not make gamepads available to a page opened over plain `http://` on another LAN device. Video, audio, keyboard, and touch can still work over HTTP. To use a gamepad, enable the included HTTPS option:
 
-Keyboard defaults use Space, E, Q and R for Cross, Circle, Square and Triangle. Arrow keys control the D-pad, WASD the left stick, and I/J/K/L the right stick. Keys 1/2 are L1/R1, 3/4 are L2/R2, Shift keys click the sticks, Enter is Options, Backspace is Share, Tab is the touchpad click and P is PS. Change these under **Input settings**.
+1. Install PowerShell **7.2 or newer** on the Chiaki PC.
+2. In the extracted Chiaki folder, run the following command in PowerShell, replacing the example IP with the PC's LAN address shown in Chiaki:
 
-Browsers generally expose gamepads only in a secure context. For LAN devices, set up HTTPS on the host with PowerShell 7.2 or newer. From the portable folder, run `pwsh -File .\enable-lan-https.ps1 -Address 192.168.1.100` using the host address displayed in Chiaki. Restart Chiaki and open its new `https://` address on port 8443. Trust the generated `lan-share-root.cer` on each client using that device or browser's certificate settings. Verify the SHA-256 fingerprint printed by the script before trusting it. Firefox may require importing the root under Authorities. Keep `lan-share-key.pem` private and copy only the public root certificate to clients. Regenerate and trust a new root if the host IP changes.
+   ```powershell
+   pwsh -File .\enable-lan-https.ps1 -Address 192.168.1.100
+   ```
 
-Press a controller button after opening the page to make it visible to the browser. Some browser or operating-system shortcuts reserve the PS/Guide button. Use the keyboard binding or the on-screen PS button if it is unavailable.
+3. Verify the SHA-256 certificate fingerprint printed by the script. Trust the generated **public** `lan-share-root.cer` on each browser device. Firefox may need it imported under **Authorities**.
+4. Restart Chiaki and open its new `https://` address, normally on port **8443**. Press a gamepad button after opening the page.
 
-The HTTP server tries port 80 first and falls back to 8080. For example, open `http://192.168.1.100` or `http://192.168.1.100:8080` using your host PC's address. Plain HTTP works for viewing and keyboard input but may not expose gamepads. If both ports are occupied, the server cannot start. Windows Firewall may ask for local network access.
+Keep `lan-share-key.pem` private on the host PC. Share only the public certificate with browser devices. If the PC's LAN IP changes, generate and trust a new certificate for the new address.
 
-Adaptive video tries Intel Quick Sync at 540p and above for H.264, with FFmpeg's `libx264` or `libopenh264` as the CPU fallback. Set `CHIAKI_LAN_ENCODER=software` before launching Chiaki to force CPU encoding. VP8 uses `libvpx`. Browsers without H.264 WebRTC support can use VP8. If a compatible encoder is unavailable, Chiaki can forward the console's encoded stream to a browser that supports it. The 30 fps target is best effort and depends on the console link, host CPU and viewer devices. The host decodes the source once for browser streaming and shares each active codec and resolution across viewers.
+## Troubleshooting
 
-Browser audio is shared with every viewer and uses approximately 20–40 kbps per viewer, plus network overhead. Browsers may require a click to enable sound. Viewer names are display labels and are not authenticated.
+| Problem | Check |
+| --- | --- |
+| Browser cannot open the address | Confirm both devices are on the same LAN, use the exact address displayed in Chiaki, and allow Chiaki through the PC's local firewall. Guest Wi-Fi networks may isolate devices. |
+| Page opens but there is no PlayStation video | Start a Remote Play session in Chiaki first. Try **☰ → Retry video** if offered. |
+| No sound | Open **☰ → Enable sound**; browsers sometimes require a click before playing audio. |
+| Gamepad does not appear | Use the HTTPS setup above, reconnect the controller to the browser device, and press a button after opening the page. Some browsers reserve the PS/Guide button. |
+| Playback lags or freezes | Try a lower **Video limit**, keep the PC and PlayStation on a strong local connection, and check the stream stats in **☰**. The 30 fps target is best effort. |
+| Someone else is playing | The name in **☰** shows who has control. Select **Get control** to take over, or watch as a viewer. |
 
-## Network security
+## LAN access and privacy
 
-**LAN sharing has no authentication.** Anyone who can reach the server can view gameplay, request control and use the available Chiaki controls. Use a trusted network, restrict access with firewall rules where appropriate, and never forward the sharing port to the internet.
+**Browser sharing has no password or authentication.** Anyone who can reach the Chiaki sharing server can watch, request control, and use the available Chiaki session actions. Use it only on a trusted LAN. Do not forward its port to the public internet. Viewer names are display labels, not identities.
+
+The Windows portable package keeps its settings and logs in `data/` beside `chiaki.exe` when `portable.txt` is present. Keep that folder private if you share a copy of the package.
 
 ## Build from source
 
-Clone the repository with its submodules:
+Clone the repository and its submodules:
 
 ```sh
 git clone --recursive https://github.com/saaiqSAS/chiaki-ng-saaiqSAS-Varient.git
 cd chiaki-ng-saaiqSAS-Varient
 ```
 
-Install the platform dependencies described in the upstream build documentation. The [Windows MSYS2 workflow](.github/workflows/build-msys2.yml) lists the Windows dependencies and deployment steps.
-
-Enable LAN sharing when configuring CMake:
+Install the dependencies in the [upstream build guide](https://streetpea.github.io/chiaki-ng/setup/installation/) or use the [Windows MSYS2 workflow](.github/workflows/build-msys2.yml) as a reference. Enable browser sharing explicitly when configuring CMake:
 
 ```sh
 cmake -S . -B build -DCHIAKI_ENABLE_LAN_SHARE=ON
 cmake --build build --config Release --target chiaki
 ```
 
-LAN sharing is optional and disabled by default in CMake. The enabled build fetches libdatachannel v0.25.0. Existing upstream workflows may build without LAN sharing unless the option is set explicitly.
-
-See [LAN sharing notes](docs/lan-sharing-mvp.md) for implementation details.
+`CHIAKI_ENABLE_LAN_SHARE` is off by default for source builds. For protocol, encoder, and network details, see the [LAN sharing notes](docs/lan-sharing-mvp.md).
 
 ## Credits and license
 
-This project builds on [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng) and its contributors. The original license and notices are in [COPYING](COPYING) and [LICENSES](LICENSES). Modified distributions must comply with the applicable license terms.
-
-This project is not affiliated with or endorsed by Sony Interactive Entertainment.
+This fork is built on [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng) and its contributors, with browser sharing inspired by [PS4Upload](https://github.com/phantomptr/ps4upload). The original license and notices are in [COPYING](COPYING) and [LICENSES](LICENSES). This project is not affiliated with or endorsed by Sony Interactive Entertainment.
