@@ -19,11 +19,9 @@ extern "C" {
 
 namespace {
 using Clock = std::chrono::steady_clock;
-struct NalInfo { bool video=false, idr=false; QByteArray vps, sps, pps; };
-
-NalInfo inspect(const uint8_t *data, size_t size, bool hevc)
+LanVideoAdaptive::SampleInfo inspect(const uint8_t *data, size_t size, bool hevc)
 {
-    NalInfo info;
+    LanVideoAdaptive::SampleInfo info;
     auto startAt=[&](size_t from, size_t &prefix) {
         for(size_t i=from; i+2<size; ++i) {
             if(data[i] || data[i+1]) continue;
@@ -38,11 +36,15 @@ NalInfo inspect(const uint8_t *data, size_t size, bool hevc)
         if(payload<next) {
             unsigned type=hevc ? (data[payload]>>1)&63 : data[payload]&31;
             if(hevc ? type<=31 : type>=1 && type<=5) info.video=true;
-            if(hevc ? type>=19 && type<=21 : type==5) info.idr=true;
+            if(hevc ? type>=16 && type<=21 : type==5) info.idr=true;
             if((hevc ? type>=32 && type<=34 : type==7 || type==8) && next-pos<65536) {
                 QByteArray nal(reinterpret_cast<const char *>(data+pos),static_cast<int>(next-pos));
                 if(hevc && type==32) info.vps=nal;
-                else if(type==(hevc ? 33u : 7u)) info.sps=nal; else info.pps=nal;
+                else if(type==(hevc ? 33u : 7u)) {
+                    info.sps=nal;
+                    if(!hevc && next-payload>=4)
+                        info.h264Profile=QByteArray(reinterpret_cast<const char *>(data+payload+1),3);
+                } else info.pps=nal;
             }
         }
         pos=next; prefix=nextPrefix;
@@ -81,24 +83,26 @@ struct Encoder {
     SwsContext *scale = nullptr;
     Frame scaled = own(av_frame_alloc());
     int64_t sequence = 0;
-    bool hardware = false;
+    int hardware = 0;
     QByteArray headers;
     ~Encoder() { sws_freeContext(scale); }
 
-    bool open(int width, int height, int profile, bool vp8, bool quickSync)
+    bool open(int width, int height, int profile, bool vp8, int hardwareType)
     {
-        const auto *type = quickSync ? avcodec_find_encoder_by_name("h264_qsv") : softwareEncoder(vp8);
+        static constexpr const char *names[] = {nullptr, "h264_qsv", "h264_nvenc", "h264_amf"};
+        const auto *type = hardwareType ? avcodec_find_encoder_by_name(names[hardwareType]) : softwareEncoder(vp8);
         if(!type || !scaled || !codec.packet) return false;
         auto *c = codec.ctx = avcodec_alloc_context3(type);
         if(!c) return false;
-        hardware = quickSync;
+        hardware = hardwareType;
         c->width = width;
         c->height = height;
-        c->pix_fmt = quickSync ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P;
+        c->pix_fmt = hardwareType ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P;
         const int fps = Video::Fps(profile);
         c->time_base = {1,fps};
         c->framerate = {fps,1};
-        c->gop_size = fps * 2;
+        // Smaller streams can recover from an unrecoverable packet loss sooner.
+        c->gop_size = height <= 540 ? fps : fps * 2;
         c->max_b_frames = 0;
         c->thread_count = height >= 540 ? 2 : 1;
         c->flags |= AV_CODEC_FLAG_LOW_DELAY;
@@ -107,13 +111,22 @@ struct Encoder {
         // A small VBV reservoir limits the keyframe bursts replicated to every viewer.
         c->rc_buffer_size = c->bit_rate / (vp8 ? 5 : 10);
         auto opt = [c](const char *k, const char *v) { av_opt_set(c->priv_data, k, v, 0); };
-        if(quickSync) {
+        if(hardwareType==1) {
             opt("async_depth","1");
             opt("preset","veryfast");
             opt("profile","baseline");
             opt("forced_idr","1");
             opt("look_ahead","0");
             opt("adaptive_i","0");
+        } else if(hardwareType==2) {
+            opt("preset","p1");
+            opt("tune","ull");
+            opt("zerolatency","1");
+            opt("delay","0");
+            opt("forced-idr","1");
+        } else if(hardwareType==3) {
+            opt("usage","ultralowlatency");
+            opt("quality","speed");
         } else if(vp8) {
             opt("deadline","realtime");
             opt("cpu-used","8");
@@ -232,10 +245,9 @@ struct LanVideoAdaptive::Impl {
         needKeyframe=true;
     }
 
-    void submit(const uint8_t *data, size_t size, bool isHevc, uint32_t timestamp)
+    void submit(const uint8_t *data, size_t size, bool isHevc, uint32_t timestamp, const SampleInfo &info)
     {
         const auto now=Clock::now();
-        const auto info=inspect(data,size,isHevc);
         std::unique_lock<std::mutex> lock(mutex);
         if(stopping) return;
         if(isHevc!=hevc) {
@@ -285,15 +297,20 @@ struct LanVideoAdaptive::Impl {
                 sample=std::move(queue.front()); queue.pop_front();
             }
             if(sample.generation!=current) {
-                avcodec_free_context(&ctx);
                 current=sample.generation;
-                const auto *type=avcodec_find_decoder(sample.hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
-                ctx=avcodec_alloc_context3(type);
-                if(!ctx || !packet) break;
-                ctx->thread_count=2;
-                ctx->thread_type=FF_THREAD_SLICE;
-                ctx->flags|=AV_CODEC_FLAG_LOW_DELAY;
-                if(avcodec_open2(ctx,type,nullptr)<0) break;
+                const auto codecId=sample.hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264;
+                if(ctx && ctx->codec_id==codecId) {
+                    avcodec_flush_buffers(ctx);
+                } else {
+                    avcodec_free_context(&ctx);
+                    const auto *type=avcodec_find_decoder(codecId);
+                    ctx=avcodec_alloc_context3(type);
+                    if(!ctx || !packet) break;
+                    ctx->thread_count=2;
+                    ctx->thread_type=FF_THREAD_SLICE;
+                    ctx->flags|=AV_CODEC_FLAG_LOW_DELAY;
+                    if(avcodec_open2(ctx,type,nullptr)<0) break;
+                }
             }
             av_packet_unref(packet);
             if(av_new_packet(packet,sample.data.size())<0) break;
@@ -324,9 +341,10 @@ struct LanVideoAdaptive::Impl {
         Lane &lane=lanes[vp8];
         std::array<std::unique_ptr<Encoder>, Profiles> encoders;
         std::array<Clock::time_point, Profiles> next{};
+        std::array<unsigned, Profiles> encodedGeneration;
+        encodedGeneration.fill(~0u);
         unsigned current=~0u;
-        bool allowHardware=!vp8 && qgetenv("CHIAKI_LAN_ENCODER")!="software" &&
-                           avcodec_find_encoder_by_name("h264_qsv");
+        const bool allowHardware=!vp8 && qgetenv("CHIAKI_LAN_ENCODER")!="software";
         for(;;) {
             Picture pic;
             LayerMask active, idrs;
@@ -336,10 +354,10 @@ struct LanVideoAdaptive::Impl {
                     (!laneActive(vp8) && std::any_of(encoders.begin(),encoders.end(),
                         [](const auto &encoder){return bool(encoder);})); });
                 if(stopping) return;
-                if(current!=generation || !laneActive(vp8)) {
+                if(!laneActive(vp8))
                     for(auto &encoder:encoders) encoder.reset();
+                if(current!=generation || !laneActive(vp8))
                     next.fill({});
-                }
                 current=generation;
                 pic=std::move(lane.latest);
                 active=targets;
@@ -359,25 +377,29 @@ struct LanVideoAdaptive::Impl {
                 deadline+=period;
                 const int level=Level(profile);
                 const int height=Heights[level], width=Widths[level];
-                const bool idr=idrs.test(layer);
-                if(idr) {
+                const bool idr=idrs.test(layer) || encodedGeneration[profile]!=current;
+                if(idrs.test(layer)) {
                     std::lock_guard<std::mutex> lock(mutex);
                     force.reset(layer);
                 }
+                int candidate=allowHardware ? 1 : 4;
                 for(;;) {
-                    const bool hw=allowHardware && height>=540 && (!encoder || encoder->hardware);
+                    const int hw=encoder ? encoder->hardware : (candidate<=3 ? candidate : 0);
                     if(!encoder) {
                         encoder=std::make_unique<Encoder>();
                         if(!encoder->open(width,height,profile,vp8,hw)) encoder.reset();
                     }
-                    const bool triedHardware=encoder ? encoder->hardware : hw;
+                    const int triedHardware=encoder ? encoder->hardware : hw;
                     if(encoder && encoder->encode(pic,profile,vp8,idr,[&](const Packet &p){
                         { std::lock_guard<std::mutex> lock(mutex);
                           if(stopping || generation!=current || !targets.test(layer)) return; }
                         output(p);
-                    })) break;
+                    })) {
+                        encodedGeneration[profile]=current;
+                        break;
+                    }
                     encoder.reset();
-                    if(triedHardware) { allowHardware=false; continue; }
+                    if(triedHardware) { candidate=triedHardware+1; continue; }
                     available[vp8]=false;
                     failed(vp8);
                     return;
@@ -416,7 +438,19 @@ void LanVideoAdaptive::ForceKeyframe(const LayerMask &mask)
     std::lock_guard<std::mutex> lock(impl->mutex);
     impl->force |= mask;
 }
-void LanVideoAdaptive::Submit(const uint8_t *data,size_t size,bool hevc,uint32_t timestamp)
+void LanVideoAdaptive::Submit(const uint8_t *data, size_t size, bool hevc, uint32_t timestamp)
 {
-    if(data && size && size<=16*1024*1024) impl->submit(data,size,hevc,timestamp);
+    if(data && size && size<=16*1024*1024)
+        Submit(data, size, hevc, timestamp, InspectSample(data, size, hevc));
+}
+
+void LanVideoAdaptive::Submit(const uint8_t *data, size_t size, bool hevc, uint32_t timestamp, const SampleInfo &info)
+{
+    if(data && size && size<=16*1024*1024)
+        impl->submit(data, size, hevc, timestamp, info);
+}
+
+LanVideoAdaptive::SampleInfo LanVideoAdaptive::InspectSample(const uint8_t *data, size_t size, bool hevc)
+{
+    return inspect(data, size, hevc);
 }

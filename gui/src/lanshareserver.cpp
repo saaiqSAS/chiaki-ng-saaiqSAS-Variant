@@ -33,9 +33,129 @@
 #include <QtEndian>
 #include <cstring>
 
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+}
+
+class LanMp4Video
+{
+	AVFormatContext *format = nullptr;
+	AVIOContext *io = nullptr;
+	QByteArray output;
+	QByteArray pending;
+	uint32_t pendingTimestamp = 0;
+	int64_t pts = 0;
+	bool pendingIdr = false;
+
+#if LIBAVFORMAT_VERSION_MAJOR < 61
+	static int Write(void *opaque, uint8_t *data, int size)
+#else
+	static int Write(void *opaque, const uint8_t *data, int size)
+#endif
+	{
+		static_cast<LanMp4Video *>(opaque)->output.append(reinterpret_cast<const char *>(data), size);
+		return size;
+	}
+
+public:
+	QByteArray init;
+
+	~LanMp4Video()
+	{
+		if(io) av_freep(&io->buffer);
+		avio_context_free(&io);
+		avformat_free_context(format);
+	}
+
+	bool Open(const QByteArray &headers, const uint8_t *keyframe, size_t size)
+	{
+		// Read dimensions from the H.264 headers without opening a decoder.
+		const auto *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+		auto *context = avcodec_alloc_context3(codec);
+		auto *parser = av_parser_init(AV_CODEC_ID_H264);
+		if(!context || !parser) {
+			if(parser) av_parser_close(parser);
+			avcodec_free_context(&context);
+			return false;
+		}
+		parser->flags |= PARSER_FLAG_COMPLETE_FRAMES;
+		QByteArray accessUnit = headers;
+		accessUnit.append(reinterpret_cast<const char *>(keyframe), static_cast<int>(size));
+		const auto bytes = accessUnit.size();
+		accessUnit.append(AV_INPUT_BUFFER_PADDING_SIZE, '\0');
+		uint8_t *parsed = nullptr;
+		int parsedSize = 0;
+		av_parser_parse2(parser, context, &parsed, &parsedSize,
+			reinterpret_cast<const uint8_t *>(accessUnit.constData()), static_cast<int>(bytes),
+			AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
+		const int width = parser->width, height = parser->height;
+		av_parser_close(parser);
+		avcodec_free_context(&context);
+		if(width <= 0 || height <= 0 || avformat_alloc_output_context2(&format, nullptr, "mp4", nullptr) < 0)
+			return false;
+
+		auto *buffer = static_cast<uint8_t *>(av_malloc(32768));
+		if(!buffer) return false;
+		io = avio_alloc_context(buffer, 32768, 1, this, nullptr, Write, nullptr);
+		if(!io) {
+			av_free(buffer);
+			return false;
+		}
+		io->seekable = 0;
+		format->pb = io;
+		format->flags |= AVFMT_FLAG_CUSTOM_IO;
+		auto *stream = avformat_new_stream(format, nullptr);
+		if(!stream) return false;
+		stream->time_base = {1, 90000};
+		auto *parameters = stream->codecpar;
+		parameters->codec_type = AVMEDIA_TYPE_VIDEO;
+		parameters->codec_id = AV_CODEC_ID_H264;
+		parameters->width = width;
+		parameters->height = height;
+		parameters->extradata_size = static_cast<int>(headers.size());
+		parameters->extradata = static_cast<uint8_t *>(av_mallocz(headers.size() + AV_INPUT_BUFFER_PADDING_SIZE));
+		if(!parameters->extradata) return false;
+		memcpy(parameters->extradata, headers.constData(), headers.size());
+		AVDictionary *options = nullptr;
+		av_dict_set(&options, "movflags", "empty_moov+frag_custom+default_base_moof", 0);
+		av_dict_set(&options, "video_track_timescale", "90000", 0);
+		const int result = avformat_write_header(format, &options);
+		av_dict_free(&options);
+		if(result < 0) return false;
+		avio_flush(io);
+		init.swap(output);
+		return !init.isEmpty();
+	}
+
+	bool Push(const uint8_t *data, size_t size, uint32_t timestamp, bool idr, QByteArray &fragment, bool &key)
+	{
+		if(!pending.isEmpty()) {
+			const int duration = std::clamp(qint32(timestamp - pendingTimestamp), 1, 18000);
+			AVPacket packet{};
+			packet.data = reinterpret_cast<uint8_t *>(pending.data());
+			packet.size = static_cast<int>(pending.size());
+			packet.dts = packet.pts = pts;
+			packet.duration = duration;
+			packet.flags = pendingIdr ? AV_PKT_FLAG_KEY : 0;
+			if(av_write_frame(format, &packet) < 0 || av_write_frame(format, nullptr) < 0)
+				return false;
+			avio_flush(io);
+			fragment.swap(output);
+			key = pendingIdr;
+			pts += duration;
+		}
+		pending = QByteArray(reinterpret_cast<const char *>(data), static_cast<int>(size));
+		pendingTimestamp = timestamp;
+		pendingIdr = idr;
+		return true;
+	}
+};
+
 static constexpr quint16 LAN_SHARE_HTTP_PORT = 80;
 static constexpr quint16 LAN_SHARE_FALLBACK_HTTP_PORT = 8080;
 static constexpr quint16 LAN_SHARE_HTTPS_PORT = 8443;
+static constexpr qint64 controllerTimeoutMs = 300;
 static constexpr std::array audioBitrates = {24000, 40000, 80000};
 static constexpr std::array autoFrameRates = {30, 30, 30, 28, 25, 20};
 static constexpr int autoStartLevel = 1; // 720p
@@ -74,7 +194,60 @@ struct BrowserVideoOffer
 	int payloadType = -1;
 };
 
-static BrowserVideoOffer ParseBrowserVideoOffer(const QString &sdp, const QByteArray &wanted, bool h264, const QByteArray &profilePrefix)
+static QByteArray FormatParameter(const QByteArray &format, const QByteArray &name)
+{
+	for(const auto &entry : format.split(';'))
+	{
+		const auto field = entry.trimmed().toLower();
+		if(field.startsWith(name + '='))
+			return field.mid(name.size() + 1);
+	}
+	return {};
+}
+
+static int H264SubProfile(const QByteArray &profile)
+{
+	if(profile.size() != 3) return 0;
+	const unsigned idc = uchar(profile[0]);
+	const unsigned flags = uchar(profile[1]);
+	// Equivalent encodings of the same sub-profile use different constraint bits.
+	if((idc == 0x42 && (flags & 0x4f) == 0x40) ||
+	   (idc == 0x4d && (flags & 0x8f) == 0x80) ||
+	   (idc == 0x58 && (flags & 0xcf) == 0xc0)) return 1; // Constrained Baseline
+	if((idc == 0x42 && (flags & 0x4f) == 0x00) ||
+	   (idc == 0x58 && (flags & 0xcf) == 0x80)) return 2; // Baseline
+	if(idc == 0x4d && (flags & 0xaf) == 0x00) return 3; // Main
+	if(idc == 0x64 && flags == 0x0c) return 4; // Constrained High
+	if(idc == 0x64 && flags == 0x00) return 5; // High
+	return 0;
+}
+
+static int H264Level(const QByteArray &profile)
+{
+	const int level = uchar(profile[2]);
+	// Level 1b sorts between levels 1 and 1.1.
+	return level == 11 && (uchar(profile[1]) & 0x10) ? 105 : 10 * level;
+}
+
+static bool SupportsH264Source(const QByteArray &format, const QByteArray &source)
+{
+	const auto advertised = FormatParameter(format, "profile-level-id");
+	if(advertised.size() != 6) return false;
+	const auto offered = QByteArray::fromHex(advertised);
+	const int sourceProfile = H264SubProfile(source);
+	if(!sourceProfile || H264SubProfile(offered) != sourceProfile) return false;
+	int level = H264Level(offered);
+	const auto recv = FormatParameter(format, "max-recv-level");
+	if(FormatParameter(format, "level-asymmetry-allowed") == "1" && recv.size() == 2) {
+		bool ok = false;
+		const int higher = recv.toInt(&ok, 16);
+		if(ok) level = std::max(level, higher * 10);
+	}
+	return H264Level(source) <= level;
+}
+
+static BrowserVideoOffer ParseBrowserVideoOffer(const QString &sdp, const QByteArray &wanted, bool h264, const QByteArray &profilePrefix,
+	const QByteArray &source = {})
 {
 	BrowserVideoOffer result;
 	QList<int> payloads;
@@ -117,8 +290,9 @@ static BrowserVideoOffer ParseBrowserVideoOffer(const QString &sdp, const QByteA
 	for(int pt : payloads)
 	{
 		const QByteArray profile = profiles.value(pt);
-		if(h264 && !profile.contains("packetization-mode=1"))
+		if(h264 && FormatParameter(profile, "packetization-mode") != "1")
 			continue;
+		if(!source.isEmpty() && !SupportsH264Source(profile, source)) continue;
 		const QByteArray lower = profile.toLower();
 		int score = 0;
 		if(profilePrefix.size() == 4 && lower.contains("profile-level-id=" + profilePrefix))
@@ -141,7 +315,7 @@ LanShareServer::LanShareServer(ChiakiCodec streamCodec, QObject *parent)
 	: QObject(parent), codec(streamCodec)
 {
 	keyframeTimer.setInterval(350);
-	inputTimer.setInterval(75);
+	inputTimer.setInterval(50);
 	connect(&inputTimer, &QTimer::timeout, this, &LanShareServer::CheckInputTimeout);
 	connect(&keyframeTimer, &QTimer::timeout, this, &LanShareServer::RequestVideoKeyframe);
 	for(int i = 0; i < int(audioEncoders.size()); ++i)
@@ -408,7 +582,48 @@ void LanShareServer::ReleaseControlLocked()
 	controllerWebSocket = -1;
 	++controlGeneration;
 	inputTimer.stop();
-	emit ControllerInput(0, 0, 0, 0, 0, 0, 0);
+	ClearControllerInputLocked();
+}
+
+void LanShareServer::QueueControllerInputLocked(InputState input)
+{
+	input.receivedMs = videoClock.elapsed();
+	// Keep button edges, but replace queued analog updates for the same buttons and triggers.
+	// A busy host should see the newest stick position instead of playing old movements.
+	if(!pendingInput.empty() && pendingInput.back().buttons == input.buttons &&
+	   pendingInput.back().l2 == input.l2 && pendingInput.back().r2 == input.r2)
+		pendingInput.back() = input;
+	else {
+		if(pendingInput.size() == 128) pendingInput.pop_front();
+		pendingInput.push_back(input);
+	}
+	if(!inputDeliveryScheduled) {
+		inputDeliveryScheduled = true;
+		QMetaObject::invokeMethod(this, &LanShareServer::DeliverControllerInput, Qt::QueuedConnection);
+	}
+}
+
+void LanShareServer::ClearControllerInputLocked()
+{
+	pendingInput.clear();
+	QueueControllerInputLocked({});
+}
+
+void LanShareServer::DeliverControllerInput()
+{
+	std::deque<InputState> inputs;
+	{
+		QMutexLocker locker(&rtcMutex);
+		inputs.swap(pendingInput);
+		inputDeliveryScheduled = false;
+	}
+	const auto now = videoClock.elapsed();
+	for(const auto &input : inputs) {
+		if(now - input.receivedMs >= controllerTimeoutMs)
+			emit ControllerInput(0, 0, 0, 0, 0, 0, 0);
+		else
+			emit ControllerInput(input.buttons, input.lx, input.ly, input.rx, input.ry, input.l2, input.r2);
+	}
 }
 
 void LanShareServer::SendSignalLocked(int ws, const QJsonObject &message)
@@ -465,13 +680,20 @@ void LanShareServer::ApplySessionActive(bool active, ChiakiCodec streamCodec)
 	QList<int> peers;
 	{
 		QMutexLocker locker(&rtcMutex);
-		if(sessionActive == active && codec == streamCodec) return;
+		if(sessionActive == active && codec == streamCodec && (active || sourceSps.isEmpty())) return;
 		const bool codecChanged = codec != streamCodec;
 		codec = streamCodec;
 		sessionActive = active;
 		// The console may send its profile header before the connected event.
-		if(adaptive && (!active || codecChanged)) { adaptive->Reset(); activeLayers.reset(); }
+		if(adaptive && (!active || codecChanged)) {
+			if(!active) adaptive->Reset();
+			else adaptive->SetTargets({});
+			activeLayers.reset();
+		}
 		if(!active) {
+			sourceSps.clear(); sourcePps.clear(); sourceH264Profile.clear();
+			mp4Video.reset();
+			consoleFramesLost.store(0, std::memory_order_relaxed);
 			for(auto &encoder : audioEncoders) encoder->Reset();
 			audioChannels = audioRate = 0;
 		}
@@ -482,6 +704,8 @@ void LanShareServer::ApplySessionActive(bool active, ChiakiCodec streamCodec)
 				peers.append(it->pc);
 				it->pc = it->track = it->audioTrack = it->channel = -1;
 			}
+			++it->offerGeneration;
+			it->waitingForSource = false;
 			it->needsKeyframe = true;
 			it->lastState.clear();
 			it->inputActive = false;
@@ -491,7 +715,7 @@ void LanShareServer::ApplySessionActive(bool active, ChiakiCodec streamCodec)
 					{QStringLiteral("message"), active ? QStringLiteral("Console connected") : QStringLiteral("No console session connected")}});
 		}
 		if(!active && controllerWebSocket >= 0)
-			emit ControllerInput(0, 0, 0, 0, 0, 0, 0);
+			ClearControllerInputLocked();
 	}
 	if(!active) keyframeTimer.stop();
 	for(int pc : peers) DisposeLanObjects(-1, pc);
@@ -537,51 +761,188 @@ void LanShareServer::PublishEncodedAudio(int quality, const uint8_t *data, size_
 
 void LanShareServer::PublishVideoSample(const uint8_t *data, size_t size)
 {
-	if(!data || !size || size > 16*1024*1024) return;
 	ChiakiCodec sourceCodec;
 	{
 		QMutexLocker locker(&rtcMutex);
 		sourceCodec = codec;
 	}
-	if(!adaptive) return;
+	PublishVideoSample(data, size, sourceCodec, 0);
+}
+
+void LanShareServer::PublishVideoSample(const uint8_t *data, size_t size, ChiakiCodec sourceCodec, int framesLost)
+{
+	if(!adaptive || !data || !size || size > 16*1024*1024) return;
+	if(framesLost > 0) consoleFramesLost.fetch_add(framesLost, std::memory_order_relaxed);
 	const bool hevc = chiaki_codec_is_h265(sourceCodec);
 	const auto tick = uint32_t(videoClock.nsecsElapsed() / 1000 * 90 / 1000);
-	adaptive->Submit(data, size, hevc, tick);
+	const auto info = LanVideoAdaptive::InspectSample(data, size, hevc);
+	if(!hevc) PublishPassthrough(data, size, tick, info, framesLost > 0);
+	adaptive->Submit(data, size, hevc, tick, info);
+}
+
+void LanShareServer::PublishPassthrough(const uint8_t *data, size_t size, uint32_t timestamp,
+	const LanVideoAdaptive::SampleInfo &info, bool framesLost)
+{
+	QList<QPair<int, int>> destinations;
+	QByteArray headers;
+	bool refresh = false;
+	{
+		QMutexLocker locker(&rtcMutex);
+		const bool newHeaders = (!info.sps.isEmpty() && sourceSps != info.sps) ||
+			(!info.pps.isEmpty() && sourcePps != info.pps);
+		if(!info.sps.isEmpty()) {
+			sourceSps = info.sps;
+			sourceH264Profile = info.h264Profile;
+		}
+		if(!info.pps.isEmpty()) sourcePps = info.pps;
+		if(!sessionActive || codec != CHIAKI_CODEC_H264) return;
+		if(info.video || newHeaders)
+			PublishMp4Locked(info.video ? data : nullptr, size, timestamp, info.idr, newHeaders || framesLost);
+		for(auto it = viewers.begin(); it != viewers.end(); ++it)
+		{
+			if(it->track < 0 || it->passthroughFormat.isEmpty() || it->passthroughBlocked) continue;
+			if(newHeaders && !SupportsH264Source(it->passthroughFormat, sourceH264Profile)) {
+				SendSignalLocked(it.key(), QJsonObject{{QStringLiteral("type"), QStringLiteral("stream_error")},
+					{QStringLiteral("message"), tr("The console changed to an unsupported H.264 format. Select Transcoded to keep watching.")}});
+				it->passthroughBlocked = true;
+				continue;
+			}
+			if((newHeaders || framesLost) && !it->needsKeyframe) {
+				it->needsKeyframe = true;
+				refresh = true;
+			}
+			if(info.video && (!it->needsKeyframe || (info.idr && !sourceSps.isEmpty() && !sourcePps.isEmpty())))
+				destinations.append({it.key(), it->track});
+		}
+		if(info.idr && !destinations.isEmpty() && (info.sps.isEmpty() || info.pps.isEmpty()))
+			headers = sourceSps + sourcePps;
+	}
+	if(!headers.isEmpty()) {
+		headers.append(reinterpret_cast<const char *>(data), static_cast<int>(size));
+		data = reinterpret_cast<const uint8_t *>(headers.constData());
+		size = headers.size();
+	}
+	for(const auto &[ws, track] : destinations) {
+		if(!rtcIsOpen(track)) continue;
+		const bool sent = rtcGetBufferedAmount(track) <= 65536 &&
+			rtcSetTrackRtpTimestamp(track, timestamp) == RTC_ERR_SUCCESS &&
+			rtcSendMessage(track, reinterpret_cast<const char *>(data), static_cast<int>(size)) == RTC_ERR_SUCCESS;
+		QMutexLocker locker(&rtcMutex);
+		auto it = viewers.find(ws);
+		if(it == viewers.end() || it->track != track) continue;
+		if(!sent) {
+			refresh |= !it->needsKeyframe;
+			it->needsKeyframe = true;
+		} else if(info.idr) {
+			it->needsKeyframe = false;
+		}
+	}
+	if(refresh) QMetaObject::invokeMethod(this, &LanShareServer::RequestVideoKeyframe, Qt::QueuedConnection);
+}
+
+void LanShareServer::PublishMp4Locked(const uint8_t *data, size_t size, uint32_t timestamp, bool idr, bool reset)
+{
+	const auto active = [](const Viewer &viewer) { return viewer.pc >= 0 && viewer.mp4 && !viewer.passthroughBlocked; };
+	if(std::none_of(viewers.cbegin(), viewers.cend(), active)) {
+		mp4Video.reset();
+		return;
+	}
+	if(reset) {
+		mp4Video.reset();
+		for(auto &viewer : viewers)
+			if(active(viewer)) viewer.needsKeyframe = true;
+		if(!idr) QMetaObject::invokeMethod(this, &LanShareServer::RequestVideoKeyframe, Qt::QueuedConnection);
+	}
+	if(!data) return;
+	if(!mp4Video && (!idr || sourceSps.isEmpty() || sourcePps.isEmpty())) return;
+	const auto fail = [this, active] {
+		mp4Video.reset();
+		for(auto it = viewers.begin(); it != viewers.end(); ++it) {
+			if(!active(*it)) continue;
+			it->passthroughBlocked = true;
+			SendSignalLocked(it.key(), {{QStringLiteral("type"), QStringLiteral("stream_error")},
+				{QStringLiteral("message"), tr("Could not package the console’s original H.264 video for playback.")}});
+		}
+	};
+	if(!mp4Video) {
+		mp4Video = std::make_unique<LanMp4Video>();
+		if(!mp4Video->Open(sourceSps + sourcePps, data, size)) { fail(); return; }
+	}
+	QByteArray fragment;
+	bool key = false;
+	if(!mp4Video->Push(data, size, timestamp, idr, fragment, key)) { fail(); return; }
+	if(fragment.isEmpty()) return;
+
+	const auto send = [](int ws, const QByteArray &bytes) {
+		// The browser appends these pieces to one continuous MP4 byte stream.
+		constexpr qsizetype chunkSize = 48 * 1024;
+		for(qsizetype offset = 0; offset < bytes.size(); offset += chunkSize) {
+			const int size = static_cast<int>(std::min(chunkSize, bytes.size() - offset));
+			if(rtcSendMessage(ws, bytes.constData() + offset, size) != RTC_ERR_SUCCESS) return false;
+		}
+		return true;
+	};
+	bool refresh = false;
+	for(auto it = viewers.begin(); it != viewers.end(); ++it) {
+		if(!active(*it) || !rtcIsOpen(it.key())) continue;
+		if(rtcGetBufferedAmount(it.key()) > 384 * 1024) {
+			refresh |= !it->needsKeyframe;
+			it->needsKeyframe = true;
+			continue;
+		}
+		if(it->needsKeyframe) {
+			if(!key) continue;
+			SendSignalLocked(it.key(), {{QStringLiteral("type"), QStringLiteral("mp4_init")},
+				{QStringLiteral("codec"), QString::fromLatin1("avc1." + sourceH264Profile.toHex())}});
+			if(!send(it.key(), mp4Video->init)) { refresh = true; continue; }
+		}
+		it->needsKeyframe = !send(it.key(), fragment);
+		refresh |= it->needsKeyframe;
+	}
+	if(refresh) QMetaObject::invokeMethod(this, &LanShareServer::RequestVideoKeyframe, Qt::QueuedConnection);
 }
 
 void LanShareServer::PublishAdaptive(const LanVideoAdaptive::Packet &packet)
 {
-	QMutexLocker locker(&rtcMutex);
-	if(!sessionActive || packet.data.isEmpty()) return;
-	const auto now = videoClock.elapsed();
-	for(auto it = viewers.begin(); it != viewers.end(); ++it)
+	if(packet.data.isEmpty()) return;
+	QList<QPair<int, int>> destinations;
 	{
-		if(it->profile != packet.profile || it->vp8 != packet.vp8 ||
-			it->track < 0 || !rtcIsOpen(it->track)) continue;
-		if(rtcGetBufferedAmount(it->track) > 65536) {
-			if(!it->needsKeyframe) {
-				it->needsKeyframe = true;
-				QMetaObject::invokeMethod(this, [this] { RequestVideoKeyframe(); }, Qt::QueuedConnection);
-			}
-			continue;
-		}
-		if(it->needsKeyframe && !packet.keyframe) continue;
-		rtcSetTrackRtpTimestamp(it->track, packet.timestamp);
-		if(rtcSendMessage(it->track, packet.data.constData(), packet.data.size()) != RTC_ERR_SUCCESS) {
+		QMutexLocker locker(&rtcMutex);
+		if(!sessionActive) return;
+		for(auto it = viewers.cbegin(); it != viewers.cend(); ++it)
+			if(it->profile == packet.profile && it->passthroughFormat.isEmpty() && it->vp8 == packet.vp8 &&
+			   it->track >= 0 && (!it->needsKeyframe || packet.keyframe))
+				destinations.append({it.key(), it->track});
+	}
+	bool refresh = false;
+	for(const auto &[ws, track] : destinations) {
+		// Packetization and UDP transmission can run while controller messages are received.
+		// libdatachannel track IDs are unique and its C API handles tracks closed mid-send.
+		if(!rtcIsOpen(track)) continue;
+		const bool sent = rtcGetBufferedAmount(track) <= 65536 &&
+			rtcSetTrackRtpTimestamp(track, packet.timestamp) == RTC_ERR_SUCCESS &&
+			rtcSendMessage(track, packet.data.constData(), packet.data.size()) == RTC_ERR_SUCCESS;
+		QMutexLocker locker(&rtcMutex);
+		auto it = viewers.find(ws);
+		if(it == viewers.end() || it->track != track || it->profile != packet.profile) continue;
+		if(!sent) {
+			refresh |= !it->needsKeyframe;
 			it->needsKeyframe = true;
-			QMetaObject::invokeMethod(this, [this] { RequestVideoKeyframe(); }, Qt::QueuedConnection);
 			continue;
 		}
-		it->needsKeyframe = false;
+		if(packet.keyframe) it->needsKeyframe = false;
+		const auto now = videoClock.elapsed();
 		if(it->lastEncoder != int(packet.hardware) || now - it->reportMs >= 2000) {
 			it->lastEncoder = int(packet.hardware);
 			it->reportMs = now;
 			SendSignalLocked(it.key(), QJsonObject{{QStringLiteral("type"), QStringLiteral("encoder")},
 				{QStringLiteral("name"), packet.vp8 ? QStringLiteral("VP8") :
 					packet.hardware ? QStringLiteral("H.264 · Quick Sync") : QStringLiteral("H.264 · CPU")},
-				{QStringLiteral("ms"), packet.processingMs}});
+				{QStringLiteral("ms"), packet.processingMs},
+				{QStringLiteral("consoleFramesLost"), double(consoleFramesLost.load(std::memory_order_relaxed))}});
 		}
 	}
+	if(refresh) QMetaObject::invokeMethod(this, &LanShareServer::RequestVideoKeyframe, Qt::QueuedConnection);
 }
 
 bool LanShareServer::ValidPlayback(const Playback &playback)
@@ -621,6 +982,7 @@ void LanShareServer::SendPlaybackLocked(int ws, const Viewer &viewer)
 	const auto &settings = viewer.playback;
 	const int profile = viewer.profile;
 	SendSignalLocked(ws, QJsonObject{{QStringLiteral("type"), QStringLiteral("quality_level")},
+		{QStringLiteral("passthrough"), viewer.mp4 || !viewer.passthroughFormat.isEmpty()},
 		{QStringLiteral("height"), profile < 0 ? 0 : Video::Heights[Video::Level(profile)]},
 		{QStringLiteral("fps"), profile < 0 ? 0 : Video::Fps(profile)},
 		{QStringLiteral("videoKbps"), profile < 0 ? 0 : Video::TargetRate(profile) / 1000},
@@ -631,28 +993,44 @@ void LanShareServer::SendPlaybackLocked(int ws, const Viewer &viewer)
 		{QStringLiteral("autoAudio"), settings.audioQuality == 0}});
 }
 
+int LanShareServer::ResolveVideoProfile(const Playback &settings, int autoLevel)
+{
+	using Video = LanVideoAdaptive;
+	const int level = settings.height == 0 ? autoLevel :
+		int(std::find(Video::Heights.begin(), Video::Heights.end(), settings.height) - Video::Heights.begin());
+	const int fps = settings.fps == 0 ? autoFrameRates[autoLevel] : settings.fps;
+	const int fpsIndex = int(std::find(Video::FrameRates.begin(), Video::FrameRates.end(), fps) - Video::FrameRates.begin());
+	const int quality = settings.videoQuality == 0 ?
+		(autoLevel >= 3 ? Video::Low : Video::Standard) : settings.videoQuality - 1;
+	return Video::ProfileIndex(level, fpsIndex, quality);
+}
+
 void LanShareServer::UpdateQualityLocked()
 {
 	using Video = LanVideoAdaptive;
-	int count = 0;
-	for(const auto &viewer : viewers)
-		if(viewer.track >= 0) ++count;
-	// The upload budget influences Auto only. Manual selections stay fixed.
 	int floor = autoStartLevel;
-	while(floor+1 < int(Video::Heights.size()) && qint64(Video::Rates[floor])*count > 9000000) ++floor;
+	// Reserve the bitrate requested by fixed profiles before allocating upload to Auto.
+	while(floor+1 < int(Video::Heights.size())) {
+		qint64 totalRate = 0;
+		for(const auto &viewer : viewers)
+			if(viewer.track >= 0 && viewer.passthroughFormat.isEmpty())
+				totalRate += Video::TargetRate(ResolveVideoProfile(viewer.playback, std::max(floor, viewer.desired)));
+		if(totalRate <= 9000000) break;
+		++floor;
+	}
 	Video::LayerMask targets, refresh;
 	for(auto it = viewers.begin(); it != viewers.end(); ++it)
 	{
-		if(it->track < 0) { it->profile = -1; continue; }
+		if(it->track < 0 && !(it->mp4 && it->pc >= 0)) { it->profile = -1; continue; }
 		const auto &settings = it->playback;
 		it->autoLevel = std::max(floor, it->desired);
-		const int level = settings.height == 0 ? it->autoLevel :
-			int(std::find(Video::Heights.begin(), Video::Heights.end(), settings.height) - Video::Heights.begin());
-		const int fps = settings.fps == 0 ? autoFrameRates[it->autoLevel] : settings.fps;
-		const int fpsIndex = int(std::find(Video::FrameRates.begin(), Video::FrameRates.end(), fps) - Video::FrameRates.begin());
-		const int quality = settings.videoQuality == 0 ?
-			(it->autoLevel >= 3 ? Video::Low : Video::Standard) : settings.videoQuality - 1;
-		const int next = Video::ProfileIndex(level, fpsIndex, quality);
+		if(it->mp4 || !it->passthroughFormat.isEmpty()) {
+			it->profile = -1;
+			it->audioQuality = settings.audioQuality == 0 ? 1 : settings.audioQuality - 1;
+			SendPlaybackLocked(it.key(), *it);
+			continue;
+		}
+		const int next = ResolveVideoProfile(settings, it->autoLevel);
 		const int audio = settings.audioQuality == 0 ? (it->autoLevel >= 3 ? 0 : 1) : settings.audioQuality - 1;
 		targets.set(Video::Layer(it->vp8, next));
 		it->audioQuality = audio;
@@ -680,7 +1058,7 @@ void LanShareServer::UpdateQualityLocked()
 void LanShareServer::HandleQualityLocked(int ws, const QJsonObject &message)
 {
 	auto it = viewers.find(ws);
-	if(!sessionActive || it == viewers.end() || it->track < 0) return;
+	if(!sessionActive || it == viewers.end() || it->track < 0 || !it->passthroughFormat.isEmpty()) return;
 	const auto &settings = it->playback;
 	if(settings.height && settings.fps && settings.audioQuality && settings.videoQuality) return;
 	const double targetFps = autoFrameRates[it->autoLevel];
@@ -898,28 +1276,49 @@ void LanShareServer::OnWebSocketMessage(int ws, const QByteArray &message)
 	if(type == QStringLiteral("restart_stream") && sessionActive)
 	{
 		const int pc = it->pc;
+		++it->offerGeneration;
+		it->waitingForSource = false;
 		it->pc = it->track = it->audioTrack = it->channel = -1;
 		UpdateQualityLocked();
 		it->needsKeyframe = true;
-		if(controllerWebSocket == ws) emit ControllerInput(0, 0, 0, 0, 0, 0, 0);
+		if(controllerWebSocket == ws) ClearControllerInputLocked();
 		SendSignalLocked(ws, QJsonObject{{QStringLiteral("type"), QStringLiteral("ready")}});
 		locker.unlock();
 		DisposeLanObjects(-1, pc);
 		return;
 	}
-	if(type != QStringLiteral("offer") || !sessionActive || it->pc >= 0) return;
+	if(type != QStringLiteral("offer") || !sessionActive || it->pc >= 0 || it->waitingForSource) return;
 	const QString sdp = object.value(QStringLiteral("sdp")).toString();
+	const bool passthrough = object.value(QStringLiteral("passthrough")).toBool(false);
 	locker.unlock();
-	CreateViewerPeer(ws, sdp);
+	CreateViewerPeer(ws, sdp, passthrough, passthrough && object.value(QStringLiteral("mp4Video")).toBool(false));
 }
 
-void LanShareServer::CreateViewerPeer(int ws, const QString &sdp)
+void LanShareServer::CreateViewerPeer(int ws, const QString &sdp, bool passthrough, bool mp4, bool waitForSource)
 {
-	bool h264Ready, vp8Ready;
+	bool h264Ready, vp8Ready, h264Source;
+	QByteArray sourceProfile;
 	{
 		QMutexLocker locker(&rtcMutex);
 		auto it = viewers.find(ws);
 		if(it == viewers.end() || !sessionActive || it->pc >= 0) return;
+		h264Source = codec == CHIAKI_CODEC_H264;
+		sourceProfile = sourceH264Profile;
+		if(passthrough && h264Source && sourceProfile.isEmpty() && waitForSource) {
+			it->waitingForSource = true;
+			const auto generation = ++it->offerGeneration;
+			QTimer::singleShot(1200, this, [this, ws, sdp, generation, mp4] {
+				QMutexLocker locker(&rtcMutex);
+				auto viewer = viewers.find(ws);
+				if(viewer == viewers.end() || viewer->offerGeneration != generation) return;
+				viewer->waitingForSource = false;
+				locker.unlock();
+				CreateViewerPeer(ws, sdp, true, mp4, false);
+			});
+			locker.unlock();
+			emit VideoKeyframeRequested();
+			return;
+		}
 		h264Ready = adaptive && adaptive->CanDecode(chiaki_codec_is_h265(codec), false);
 		vp8Ready = adaptive && adaptive->CanDecode(chiaki_codec_is_h265(codec), true);
 	}
@@ -940,16 +1339,25 @@ void LanShareServer::CreateViewerPeer(int ws, const QString &sdp)
 	};
 	BrowserVideoOffer offer;
 	bool vp8 = false;
-	if(!h264Ready && !vp8Ready) {
+	if(passthrough) {
+		if(!mp4 && h264Source && !sourceProfile.isEmpty())
+			offer = ParseBrowserVideoOffer(sdp, "H264/90000", true, {}, sourceProfile);
+		if((mp4 && (!h264Source || sourceProfile.isEmpty())) || (!mp4 && offer.payloadType < 0)) {
+			fail(-1, h264Source && sourceProfile.isEmpty()
+				? tr("Waiting for the console H.264 format. Retry video or select Transcoded.")
+				: tr("This browser did not offer WebRTC support for the console’s H.264 format (%1).").arg(QString::fromLatin1(sourceProfile.toHex())));
+			return;
+		}
+	} else if(!h264Ready && !vp8Ready) {
 		fail(-1, tr("No browser video encoder is available on the host"));
 		return;
 	}
-	if(h264Ready) offer = ParseBrowserVideoOffer(sdp, "H264/90000", true, "42e0");
+	if(!passthrough && h264Ready) offer = ParseBrowserVideoOffer(sdp, "H264/90000", true, "42e0");
 	if(offer.payloadType < 0 && vp8Ready) {
 		offer = ParseBrowserVideoOffer(sdp, "VP8/90000", false, {});
 		vp8 = offer.payloadType >= 0;
 	}
-	if(offer.payloadType < 0)
+	if(!mp4 && offer.payloadType < 0)
 	{
 		fail(-1, tr("Browser offer has no compatible video codec"));
 		return;
@@ -968,6 +1376,9 @@ void LanShareServer::CreateViewerPeer(int ws, const QString &sdp)
 		it->pc = pc;
 		it->needsKeyframe = true;
 		it->vp8 = vp8;
+		it->passthroughFormat = passthrough ? offer.profile : QByteArray();
+		it->mp4 = mp4;
+		it->passthroughBlocked = false;
 		it->profile = -1;
 		it->hasAudioTimestamp = false;
 		it->bad = it->good = 0;
@@ -979,43 +1390,51 @@ void LanShareServer::CreateViewerPeer(int ws, const QString &sdp)
 	rtcSetDataChannelCallback(pc, DataChannelOpened);
 	rtcSetStateChangeCallback(pc, PeerStateChanged);
 
-	rtcTrackInit trackInit = {};
-	trackInit.direction = RTC_DIRECTION_SENDONLY;
-	trackInit.codec = vp8 ? RTC_CODEC_VP8 : RTC_CODEC_H264;
-	trackInit.payloadType = offer.payloadType;
-	trackInit.ssrc = QRandomGenerator::global()->generate();
-	trackInit.mid = offer.mid.constData();
-	trackInit.profile = offer.profile.isEmpty() ? nullptr : offer.profile.constData();
-	trackInit.name = "Chiaki Remote Play";
-	trackInit.msid = "chiaki-lan";
-	trackInit.trackId = "chiaki-video";
-	const int track = rtcAddTrackEx(pc, &trackInit);
-	if(track < 0) { fail(pc, tr("Could not create the Remote Play video track")); return; }
-	{
-		QMutexLocker locker(&rtcMutex);
-		auto it = viewers.find(ws);
-		if(it == viewers.end() || it->pc != pc)
+	if(!mp4) {
+		rtcTrackInit trackInit = {};
+		trackInit.direction = RTC_DIRECTION_SENDONLY;
+		trackInit.codec = vp8 ? RTC_CODEC_VP8 : RTC_CODEC_H264;
+		trackInit.payloadType = offer.payloadType;
+		trackInit.ssrc = QRandomGenerator::global()->generate();
+		trackInit.mid = offer.mid.constData();
+		trackInit.profile = offer.profile.isEmpty() ? nullptr : offer.profile.constData();
+		trackInit.name = "Chiaki Remote Play";
+		trackInit.msid = "chiaki-lan";
+		trackInit.trackId = "chiaki-video";
+		const int track = rtcAddTrackEx(pc, &trackInit);
+		if(track < 0) { fail(pc, tr("Could not create the Remote Play video track")); return; }
+
+		rtcPacketizerInit packetizer = {};
+		packetizer.ssrc = trackInit.ssrc;
+		packetizer.cname = "chiaki-lan-share";
+		packetizer.payloadType = offer.payloadType;
+		packetizer.clockRate = 90000;
+		packetizer.maxFragmentSize = 1160; // Leave space for RTP, SRTP, UDP and IPv6 within a 1280-byte MTU.
+		packetizer.nalSeparator = RTC_NAL_SEPARATOR_START_SEQUENCE;
+		const int packetizerResult = vp8 ? rtcSetVP8Packetizer(track, &packetizer) : rtcSetH264Packetizer(track, &packetizer);
+		if(packetizerResult != RTC_ERR_SUCCESS) { fail(pc, tr("Could not initialize browser video")); return; }
+		rtcChainRtcpSrReporter(track);
+		// Keep approximately one round trip at 720p on a 200 ms link.
+		// A long resend history can crowd out the replacement keyframe on a rate drop.
+		rtcChainRtcpNackResponder(track, 72);
+		rtcSetUserPointer(track, this);
+		rtcChainPliHandler(track, VideoPli);
 		{
-			locker.unlock(); DisposeLanObjects(-1, pc); return;
+			QMutexLocker locker(&rtcMutex);
+			auto it = viewers.find(ws);
+			if(it == viewers.end() || it->pc != pc)
+			{
+				locker.unlock(); DisposeLanObjects(-1, pc); return;
+			}
+			if(passthrough && !SupportsH264Source(offer.profile, sourceH264Profile)) {
+				locker.unlock();
+				fail(pc, tr("The console changed to an unsupported H.264 format. Select Transcoded or retry video."));
+				return;
+			}
+			it->track = track;
+			UpdateQualityLocked();
 		}
-		it->track = track;
-		UpdateQualityLocked();
 	}
-	rtcPacketizerInit packetizer = {};
-	packetizer.ssrc = trackInit.ssrc;
-	packetizer.cname = "chiaki-lan-share";
-	packetizer.payloadType = offer.payloadType;
-	packetizer.clockRate = 90000;
-	packetizer.maxFragmentSize = 1160; // Leave space for RTP, SRTP, UDP and IPv6 within a 1280-byte MTU.
-	packetizer.nalSeparator = RTC_NAL_SEPARATOR_START_SEQUENCE;
-	const int packetizerResult = vp8 ? rtcSetVP8Packetizer(track, &packetizer) : rtcSetH264Packetizer(track, &packetizer);
-	if(packetizerResult != RTC_ERR_SUCCESS) { fail(pc, tr("Could not initialize browser video")); return; }
-	rtcChainRtcpSrReporter(track);
-	// Keep approximately one round trip at 720p on a 200 ms link.
-	// A long resend history can crowd out the replacement keyframe on a rate drop.
-	rtcChainRtcpNackResponder(track, 72);
-	rtcSetUserPointer(track, this);
-	rtcChainPliHandler(track, VideoPli);
 	const BrowserAudioOffer audioOffer = ParseBrowserAudioOffer(sdp);
 	if(audioOffer.payloadType >= 0)
 	{
@@ -1045,8 +1464,17 @@ void LanShareServer::CreateViewerPeer(int ws, const QString &sdp)
 		if(it == viewers.end() || it->pc != pc) { locker.unlock(); DisposeLanObjects(-1, pc); return; }
 		it->audioTrack = audioTrack;
 	}
-	if(sdp.isEmpty() || rtcSetRemoteDescription(pc, sdp.toUtf8().constData(), "offer") != RTC_ERR_SUCCESS)
+	if(sdp.isEmpty() || rtcSetRemoteDescription(pc, sdp.toUtf8().constData(), "offer") != RTC_ERR_SUCCESS) {
 		fail(pc, tr("Could not accept the browser offer"));
+		return;
+	}
+	if(mp4) {
+		{
+			QMutexLocker locker(&rtcMutex);
+			UpdateQualityLocked();
+		}
+		RequestVideoKeyframe();
+	}
 }
 
 void LanShareServer::OnWebSocketClosed(int ws)
@@ -1102,7 +1530,7 @@ void LanShareServer::OnDataChannelClosed(int dc)
 	const int ws = ViewerForChannelLocked(dc);
 	if(ws < 0) return;
 	viewers[ws].channel = -1;
-	if(controllerWebSocket == ws) emit ControllerInput(0, 0, 0, 0, 0, 0, 0);
+	if(controllerWebSocket == ws) ClearControllerInputLocked();
 }
 
 void LanShareServer::OnDataChannelMessage(int dc, const char *message, int size)
@@ -1126,26 +1554,32 @@ void LanShareServer::OnDataChannelMessage(int dc, const char *message, int size)
 		viewer.inputTokens = int(std::min<qint64>(16, viewer.inputTokens + ticks));
 		viewer.tokenTime += ticks * 5;
 	}
-	if(viewer.inputTokens <= 0) return;
-	--viewer.inputTokens;
+	const bool digitalChanged = viewer.lastState.size() != 12 ||
+		memcmp(viewer.lastState.constData(), p+8, 2) != 0 ||
+		memcmp(viewer.lastState.constData()+10, p+18, 2) != 0;
+	if(viewer.inputTokens <= 0 && !digitalChanged) return;
+	if(viewer.inputTokens > 0) --viewer.inputTokens;
 	viewer.hasSequence = true;
 	viewer.lastSequence = sequence;
 	viewer.lastInputMs = now;
-	if(viewer.lastState.size() == 12 && !memcmp(viewer.lastState.constData(), p+8, 12)) return;
+	if(viewer.lastState.size() == 12 && !memcmp(viewer.lastState.constData(), p+8, 12)) {
+		if(!pendingInput.empty()) pendingInput.back().receivedMs = now;
+		return;
+	}
 	viewer.lastState = QByteArray(message+8, 12);
 	viewer.inputActive = std::any_of(p+8, p+20, [](uchar b) { return b != 0; });
 	const auto axis = [p](int offset) { return std::max(-32767, int(qFromLittleEndian<qint16>(p+offset))); };
-	emit ControllerInput(qFromLittleEndian<quint16>(p+8), axis(10), axis(12), axis(14), axis(16), p[18], p[19]);
+	QueueControllerInputLocked({qFromLittleEndian<quint16>(p+8), axis(10), axis(12), axis(14), axis(16), p[18], p[19]});
 }
 
 void LanShareServer::CheckInputTimeout()
 {
 	QMutexLocker locker(&rtcMutex);
 	auto it = viewers.find(controllerWebSocket);
-	if(it == viewers.end() || !it->inputActive || videoClock.elapsed() - it->lastInputMs < 450) return;
+	if(it == viewers.end() || !it->inputActive || videoClock.elapsed() - it->lastInputMs < controllerTimeoutMs) return;
 	it->inputActive = false;
 	it->lastState.clear();
-	emit ControllerInput(0, 0, 0, 0, 0, 0, 0);
+	ClearControllerInputLocked();
 }
 
 void LanShareServer::RequestVideoKeyframe()
@@ -1157,8 +1591,9 @@ void LanShareServer::RequestVideoKeyframe()
 		LanVideoAdaptive::LayerMask refresh;
 		for(const auto &viewer : viewers)
 		{
-			if(viewer.pc < 0 || !viewer.needsKeyframe) continue;
+			if(viewer.pc < 0 || !viewer.needsKeyframe || viewer.passthroughBlocked) continue;
 			waiting = true;
+			if(viewer.mp4) { requestSource = true; continue; }
 			if(viewer.track < 0 || !rtcIsOpen(viewer.track)) continue;
 			if(viewer.profile < 0 || (viewer.lastEncoder < 0 && now-viewer.changedMs > 700)) {
 				requestSource = true;

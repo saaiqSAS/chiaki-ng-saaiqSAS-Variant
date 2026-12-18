@@ -303,7 +303,7 @@ Pane {
             leftMargin: 18
             rightMargin: 24
         }
-        visible: root.streamInBackground && !!Chiaki.session
+        visible: root.streamInBackground || !!Chiaki.session?.browserOnly
         height: visible ? activeStreamLayout.implicitHeight + 12 : 0
         radius: 9
         color: "#352645"
@@ -316,13 +316,21 @@ Pane {
             Label {
                 Layout.fillWidth: true
                 Layout.leftMargin: 6
-                text: qsTr("Remote Play is active")
+                text: {
+                    if (!Chiaki.session?.browserOnly)
+                        return qsTr("Remote Play is active");
+                    if (!Chiaki.session.connected)
+                        return qsTr("Connecting to PlayStation…");
+                    return Chiaki.lanShareUrl.length > 0
+                        ? qsTr("PlayStation connected. Open the browser link below to play.")
+                        : qsTr("PlayStation connected. The browser server is unavailable.");
+                }
                 color: "#f6edff"
-                elide: Text.ElideRight
+                wrapMode: Text.WordWrap
             }
             Button {
-                text: qsTr("Resume gameplay")
-                onClicked: root.resumeGameplay()
+                text: Chiaki.session?.browserOnly ? qsTr("Disconnect") : qsTr("Resume gameplay")
+                onClicked: Chiaki.session?.browserOnly ? root.disconnectRelay() : root.resumeGameplay()
             }
         }
     }

@@ -40,7 +40,8 @@ public:
         QByteArray data;
         uint32_t timestamp;
         int profile;
-        bool vp8, keyframe, hardware;
+        bool vp8, keyframe;
+        int hardware;
         int processingMs;
     };
     using Output = std::function<void(const Packet &)>;
@@ -50,6 +51,12 @@ public:
     ~LanVideoAdaptive();
     bool CanDecode(bool hevc, bool vp8) const;
     void Submit(const uint8_t *data, size_t size, bool hevc, uint32_t timestamp);
+    struct SampleInfo {
+        bool video = false, idr = false;
+        QByteArray vps, sps, pps, h264Profile;
+    };
+    static SampleInfo InspectSample(const uint8_t *data, size_t size, bool hevc);
+    void Submit(const uint8_t *data, size_t size, bool hevc, uint32_t timestamp, const SampleInfo &info);
     void Reset();
     void SetTargets(const LayerMask &mask);
     void ForceKeyframe(const LayerMask &mask);

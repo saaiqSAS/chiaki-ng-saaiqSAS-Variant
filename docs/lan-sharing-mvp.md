@@ -10,11 +10,13 @@ For browser gamepads over LAN, run `enable-lan-https.ps1` with the host IPv4 add
 
 ## Streaming and controls
 
-Each browser negotiates one WebRTC peer connection for video, Opus audio and controller data. The WebSocket carries signaling, app commands and quality feedback. Keyboard and touch edges send immediately. Gamepads are sampled every 12 ms. The unordered data channel sends full controller snapshots with zero retransmissions. The sender repeats changed states, refreshes held inputs and slows down while idle. A host watchdog releases stale input after roughly half a second.
+Each browser negotiates one WebRTC peer connection for Opus audio and controller data. Transcoded video also uses WebRTC. The WebSocket carries signaling, app commands, quality feedback and fragmented MP4 video when the browser uses Media Source Extensions. Keyboard and touch edges send immediately. Gamepads are sampled every 12 ms. The reliable, ordered data channel sends full controller snapshots and preserves button edges. The sender repeats changed states and refreshes held inputs every 50 ms. The host coalesces pending analog updates and releases held input after about 300 ms without a fresh snapshot. RTP video packetization runs outside the viewer state lock that controller input uses.
 
 Each binary snapshot is 20 bytes, little endian. It contains the ownership generation and packet sequence (two unsigned 32-bit fields), the button mask (unsigned 16-bit), four signed 16-bit stick axes and two unsigned 8-bit triggers. Old generations and sequence numbers are discarded. Reload the viewer page after upgrading the host.
 
-The browser video pipeline decodes the console stream once and feeds one latest-frame slot per codec. Each active combination of codec, resolution, frame rate, and video quality is encoded once and delivered to all matching viewers. The host tries Intel Quick Sync for H.264 at 540p and above, falls back to libx264 or libopenh264, and uses libvpx for VP8. Software mode can be selected with the environment variable `CHIAKI_LAN_ENCODER=software`. The negotiated codec and a sample of host processing time are shown in the menu.
+With **Transcoded** video selected, the host decodes the console stream once and feeds one latest-frame slot per codec. Each active combination of codec, resolution, frame rate, and video quality is encoded once and delivered to all matching viewers. The host tries Intel Quick Sync, NVIDIA NVENC and AMD AMF for H.264, falls back to libx264 or libopenh264, and uses libvpx for VP8. Software mode can be selected with the environment variable `CHIAKI_LAN_ENCODER=software`. The negotiated codec and a sample of host processing time are shown in the menu.
+
+**Passthrough** packages the PlayStation’s original H.264 video in fragmented MP4 for browsers with Media Source Extensions. It preserves the source resolution, frame rate and bitrate. Browsers without that playback path can still negotiate H.264 passthrough over WebRTC. Chiaki starts video decoding and encoding only when a viewer selects **Transcoded**. Each browser can choose its own mode, and switching modes reconnects that viewer’s stream without disconnecting the console. The browser must support the original H.264 format through its selected playback path. If passthrough fails to start, the player returns to Transcoded. Audio quality and playback buffer controls are available in either mode.
 
 | Resolution | Standard video bitrate target per viewer at 30 fps |
 | --- | ---: |
@@ -30,6 +32,8 @@ Low uses 60% of the Standard target, High uses twice the Standard target, and Ul
 Each visible browser reports decoded frames, loss, jitter, receive bitrate, buffer delay and RTT. Auto starts at up to 720p and 30 fps with Standard video quality and can reduce resolution, frame rate, video quality, or audio quality independently of any fixed options. Congestion detection considers RTT increases relative to that route's baseline. A 9 Mbps planning budget can lower the Auto tier as viewer count grows. Fixed settings can exceed that budget. Keyframes, audio, control, retransmissions and transport overhead affect actual upload.
 
 Opus uses 20 ms packets at a target of 24, 40, or 80 kbps per listening viewer. The encoder for each quality tier is shared across viewers who use it. Low audio uses mono encoding for stereo sources. Muting via the menu stops audio packets for that browser. If autoplay is blocked, select **Enable sound**.
+
+The browser can request a Fast (0 ms), Smooth (110 ms), or Auto (about 15–90 ms) WebRTC playout buffer. Auto increases its request when received jitter or loss rises. This is a browser hint for WebRTC tracks. Fragmented MP4 video uses its own playback buffer and catches up when playback falls behind. The control channel is independent of this setting.
 
 ## Access control
 
@@ -47,6 +51,6 @@ The optional feature fetches libdatachannel v0.25.0 during configuration. The Wi
 ## Integration
 
 - `LanShareServer` serves the browser page and coordinates WebRTC peers and control ownership.
-- `StreamSession` forwards video samples and decoded audio and merges browser input with local controller state.
+- `StreamSession` forwards video samples and decoded audio and sends browser controller state to the console.
 - Control is released on browser disconnect, and input messages are bounded and rate-limited.
 - Preserve upstream and dependency license notices when distributing builds.

@@ -11,6 +11,7 @@ Item {
     property bool initialAsk: false
     property bool streamInBackground: false
     readonly property bool canVisitHomeDuringStream: !!Chiaki.session?.connected && stack.depth === 1 &&
+        stack.currentItem?.gameplayView === true &&
         !displaySettingsRect.opacity && !placeboSettingsRect.opacity && !colorMappingSettingsRect.opacity
     readonly property bool preferSeparateStreamSettingsWindows: Chiaki.window.runtimeRendererBackend === 1 && Chiaki.session
     property bool useSeparateStreamSettingsWindows: false
@@ -148,8 +149,23 @@ Item {
             stack.replace(stack.get(0), mainViewComponent);
     }
 
-    function showStreamView() {
-        stack.replace(stack.get(0), streamViewComponent);
+    function showSessionView(immediate = false) {
+        if (Chiaki.session.browserOnly) {
+            if (stack.depth > 1)
+                stack.pop(stack.get(0), StackView.Immediate);
+            stack.replace(stack.get(0), mainViewComponent, {}, StackView.Immediate);
+        } else {
+            stack.replace(stack.get(0), streamViewComponent, {},
+                          immediate ? StackView.Immediate : StackView.ReplaceTransition);
+        }
+    }
+
+    function disconnectRelay() {
+        const current = Chiaki.session;
+        showConfirmDialog(qsTr("Disconnect Session"), qsTr("Disconnect from the console?"), () => {
+            if (Chiaki.session === current)
+                Chiaki.stopSession(false);
+        });
     }
 
     function visitHomeDuringStream() {
@@ -269,7 +285,7 @@ Item {
 
     Component.onCompleted: {
         if (Chiaki.session)
-            stack.replace(stack.get(0), streamViewComponent, {}, StackView.Immediate);
+            showSessionView(true);
         else if (Chiaki.autoConnect)
             stack.replace(stack.get(0), autoConnectViewComponent, {}, StackView.Immediate);
     }
@@ -545,14 +561,59 @@ Item {
         id: remindDialog
     }
 
+    Dialog {
+        id: relayPinDialog
+        anchors.centerIn: parent
+        title: qsTr("Enter Console Login PIN")
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onOpened: {
+            relayPin.clear();
+            relayPin.forceActiveFocus();
+            standardButton(Dialog.Ok).enabled = relayPin.acceptableInput;
+        }
+        onAccepted: Chiaki.enterPin(relayPin.text)
+        onRejected: Chiaki.stopSession(false)
+        TextField {
+            id: relayPin
+            placeholderText: qsTr("4-digit PIN")
+            inputMethodHints: Qt.ImhDigitsOnly
+            validator: RegularExpressionValidator { regularExpression: /[0-9]{4}/ }
+            onAccepted: if (acceptableInput) relayPinDialog.accept()
+            onAcceptableInputChanged: {
+                const okButton = relayPinDialog.standardButton(Dialog.Ok);
+                if (okButton)
+                    okButton.enabled = acceptableInput;
+            }
+        }
+    }
+
     Connections {
         target: Chiaki
 
         function onSessionChanged() {
             if (Chiaki.session && !root.streamInBackground)
-                root.showStreamView();
-            else if (!Chiaki.session && root.streamInBackground)
-                root.showMainView();
+                root.showSessionView();
+            else if (!Chiaki.session) {
+                relayPinDialog.close();
+                if (root.streamInBackground)
+                    root.showMainView();
+            }
+        }
+
+        function onSessionPinDialogRequested() {
+            if (Chiaki.session?.browserOnly)
+                relayPinDialog.open();
+        }
+
+        function onSessionStopDialogRequested() {
+            if (Chiaki.session?.browserOnly)
+                root.disconnectRelay();
+        }
+
+        function onSessionError(title, text) {
+            if (Chiaki.session?.browserOnly)
+                root.showInfoDialog(title, text);
         }
 
         function onShowPsnView() {
@@ -597,7 +658,7 @@ Item {
 
     Component {
         id: streamViewComponent
-        StreamView { }
+        StreamView { readonly property bool gameplayView: true }
     }
 
     Component {

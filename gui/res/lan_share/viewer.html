@@ -74,7 +74,7 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: con
   text-shadow: 0 1px 3px #000, 0 0 3px #000; touch-action: none; user-select: none;
   width: clamp(44px, 7vw, 68px); height: clamp(44px, 7vw, 68px);
 }
-.controls button:active, .stick:active { background: transparent; border-color: white; color: #b9dcff; }
+.controls button:active, .controls button.pressed, .stick:active { background: transparent; border-color: white; color: #b9dcff; }
 .pad, .face {
   position: absolute; display: grid; gap: 4px; bottom: 12vh;
   grid-template: repeat(3, clamp(44px, 7vw, 68px)) / repeat(3, clamp(44px, 7vw, 68px));
@@ -141,7 +141,7 @@ body.spectator .controls, body.panel-open .controls { display: none; }
   .controls {
     --button: clamp(34px, min(11vw, 13vh), 48px);
     --gap: clamp(3px, .8vmin, 6px);
-    --stick: clamp(44px, min(19vw, 16vh), 80px);
+    --stick: clamp(60px, min(28vw, 24vh), 120px);
     --utility: clamp(30px, 9vh, 38px);
     --top: max(8px, env(safe-area-inset-top, 0px));
     --bottom: max(8px, env(safe-area-inset-bottom, 0px));
@@ -196,7 +196,7 @@ body.spectator .controls, body.panel-open .controls { display: none; }
 @media (max-width: 539px) and (max-height: 400px) {
   .controls {
     --button: clamp(28px, 10vh, 36px);
-    --stick: clamp(34px, 13vh, 52px);
+    --stick: clamp(48px, 19vh, 72px);
     --utility: 28px;
   }
 }
@@ -252,6 +252,14 @@ body.spectator .controls, body.panel-open .controls { display: none; }
       <span id="hostStats"></span>
       <span id="streamStats"></span>
       <fieldset id="qualityOptions" class="qualityOptions" aria-label="Browser stream settings">
+        <label class="qualityControl">Video mode
+          <select id="videoMode" aria-describedby="videoModeHint">
+            <option value="transcoded">Transcoded</option>
+            <option value="passthrough">Passthrough</option>
+          </select>
+        </label>
+        <p id="videoModeHint" class="qualityHint">Transcoded lets this browser choose its video settings.</p>
+        <p id="videoModeNotice" class="qualityHint" role="status" hidden></p>
         <label class="qualityControl">Resolution
           <select id="streamHeight">
             <option value="0">Auto</option>
@@ -293,6 +301,14 @@ body.spectator .controls, body.panel-open .controls { display: none; }
             <option value="3">High · 80 kbps</option>
           </select>
         </label>
+        <label class="qualityControl">Playback buffer
+          <select id="playbackBuffer" aria-describedby="bufferHint">
+            <option value="auto">Auto</option>
+            <option value="fast">Fast</option>
+            <option value="smooth">Smooth</option>
+          </select>
+        </label>
+        <p id="bufferHint" class="qualityHint">Smooth absorbs brief network delays with a little more video and audio delay.</p>
         <p class="qualityHint">Higher video quality uses more bandwidth at the same resolution and frame rate. Auto adapts to your connection. Fixed selections stay in place.</p>
       </fieldset>
     </section>
@@ -345,6 +361,10 @@ body.spectator .controls, body.panel-open .controls { display: none; }
   const video = document.getElementById('screen');
   const qualityStatus = document.getElementById('qualityStatus');
   const videoTarget = document.getElementById('videoTarget');
+  const playbackBuffer = document.getElementById('playbackBuffer');
+  const videoMode = document.getElementById('videoMode');
+  const videoModeHint = document.getElementById('videoModeHint');
+  const videoModeNotice = document.getElementById('videoModeNotice');
   const streamStats=document.getElementById('streamStats'), hostStats=document.getElementById('hostStats');
   const qualityFields={
     height:document.getElementById('streamHeight'),
@@ -362,6 +382,36 @@ body.spectator .controls, body.panel-open .controls { display: none; }
     } catch {}
   }
   restoreQuality();
+  try {
+    if(localStorage.getItem('chiaki.videoMode')==='passthrough') videoMode.value='passthrough';
+  } catch {}
+  const wantsPassthrough=()=>videoMode.value==='passthrough';
+  function showModeSettings() {
+    const passthrough=wantsPassthrough();
+    for(const select of [qualityFields.height,qualityFields.fps,qualityFields.videoQuality])
+      select.disabled=passthrough;
+    videoModeHint.textContent=passthrough
+      ? 'Passthrough uses the PlayStation’s original video quality, resolution and frame rate. Browser support is required.'
+      : 'Transcoded lets this browser choose its video settings.';
+  }
+  showModeSettings();
+  try { playbackBuffer.value=({fast:'fast',smooth:'smooth'})[localStorage.getItem('chiaki.playbackBuffer')] || 'auto'; } catch {}
+  if(typeof RTCRtpReceiver==='undefined' || !('jitterBufferTarget' in RTCRtpReceiver.prototype) && !('playoutDelayHint' in RTCRtpReceiver.prototype)) {
+    playbackBuffer.disabled=true;
+    document.getElementById('bufferHint').textContent='This browser manages playback buffering automatically.';
+  }
+  let autoBufferMs=15;
+  const bufferTarget=()=>playbackBuffer.value==='fast' ? 0 : playbackBuffer.value==='smooth' ? 110 : autoBufferMs;
+  function setReceiverBuffer(receiver) {
+    try {
+      if('jitterBufferTarget' in receiver) receiver.jitterBufferTarget=bufferTarget();
+      else if('playoutDelayHint' in receiver) receiver.playoutDelayHint=bufferTarget()/1000;
+    } catch {}
+  }
+  playbackBuffer.onchange=()=>{
+    try { localStorage.setItem('chiaki.playbackBuffer',playbackBuffer.value); } catch {}
+    pc?.getReceivers().forEach(setReceiverBuffer);
+  };
   const qualityValues=()=>Object.fromEntries(Object.entries(qualityFields).map(([key,select])=>[key,Number(select.value)]));
   const playback=()=>({settings:qualityValues(),audio:soundWanted});
   function changeQuality() {
@@ -372,12 +422,14 @@ body.spectator .controls, body.panel-open .controls { display: none; }
   const state = {buttons:0,lx:0,ly:0,rx:0,ry:0,l2:0,r2:0};
   const controls = document.getElementById('controls');
   const activePointers = new Set();
+  const resetTouchButtons = [];
   let hideTimer;
   function hideControls(force=false) {
     if(activePointers.size && !force) return;
     clearTimeout(hideTimer);
     controls.classList.add('hidden');
     if(force) activePointers.clear();
+    resetTouchButtons.forEach(reset=>reset());
     state.buttons=state.lx=state.ly=state.rx=state.ry=state.l2=state.r2=0;
   }
   function showControls() {
@@ -405,24 +457,96 @@ body.spectator .controls, body.panel-open .controls { display: none; }
   const fullscreen = document.getElementById('fullscreen');
   const soundToggle = document.getElementById('soundToggle');
   let soundWanted=true, soundBlocked=false, audioAvailable=true;
+  const passthroughAudio=new Audio();
+  let mp4Mode=false, mp4Playback=null;
+  const soundElement=()=>mp4Mode ? passthroughAudio : video;
+
+  function clearMp4() {
+    const old=mp4Playback;
+    mp4Playback=null;
+    if(!old) return;
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    URL.revokeObjectURL(old.url);
+  }
+
+  function appendMp4() {
+    const playback=mp4Playback;
+    if(!playback?.buffer || playback.buffer.updating) return;
+    const buffered=playback.buffer.buffered;
+    if(buffered.length) {
+      const start=buffered.start(buffered.length-1), end=buffered.end(buffered.length-1);
+      if(video.currentTime<start || end-video.currentTime>0.35)
+        video.currentTime=Math.max(start,end-0.09);
+      if(video.currentTime-buffered.start(0)>5) {
+        try { playback.buffer.remove(0,video.currentTime-2); }
+        catch { recoverPassthrough('The browser could not trim the passthrough buffer.'); }
+        return;
+      }
+    }
+    const bytes=playback.queue.shift();
+    if(!bytes) return;
+    playback.bytes-=bytes.byteLength;
+    try { playback.buffer.appendBuffer(bytes); }
+    catch { recoverPassthrough('The browser could not append passthrough video.'); }
+  }
+
+  function initMp4(codec) {
+    const mime='video/mp4; codecs="'+codec+'"';
+    if(!/^avc1\.[a-f0-9]{6}$/i.test(codec) || !window.MediaSource?.isTypeSupported(mime)) {
+      recoverPassthrough('The browser cannot play the console’s original H.264 format ('+codec+').');
+      return;
+    }
+    clearMp4();
+    const media=new MediaSource();
+    const playback=mp4Playback={url:URL.createObjectURL(media),buffer:null,queue:[],bytes:0};
+    media.addEventListener('sourceopen',()=>{
+      if(mp4Playback!==playback) return;
+      try {
+        playback.buffer=media.addSourceBuffer(mime);
+        playback.buffer.addEventListener('updateend',appendMp4);
+        playback.buffer.addEventListener('error',()=> {
+          if(mp4Playback===playback) recoverPassthrough('The browser could not decode passthrough video.');
+        });
+        appendMp4();
+      } catch { recoverPassthrough('The browser could not open passthrough video.'); }
+    },{once:true});
+    video.muted=true;
+    video.src=playback.url;
+    video.play().catch(()=>{});
+  }
+
+  function receiveMp4(bytes) {
+    if(!mp4Playback || !wantsPassthrough()) return;
+    mp4Playback.bytes+=bytes.byteLength;
+    if(mp4Playback.bytes>2*1024*1024) {
+      recoverPassthrough('Passthrough video could not keep up with playback.');
+      return;
+    }
+    mp4Playback.queue.push(bytes);
+    appendMp4();
+  }
+
   function updateSoundButton() {
     soundToggle.disabled=!audioAvailable;
-    soundToggle.textContent=!audioAvailable ? 'Audio unavailable' : video.muted || soundBlocked ? 'Enable sound' : 'Mute sound';
+    soundToggle.textContent=!audioAvailable ? 'Audio unavailable' : soundElement().muted || soundBlocked ? 'Enable sound' : 'Mute sound';
   }
   async function playRemote() {
-    video.muted=!soundWanted;
-    try { await video.play(); soundBlocked=false; }
+    const sound=soundElement();
+    sound.muted=!soundWanted;
+    try { await sound.play(); soundBlocked=false; }
     catch {
-      if(soundWanted) { video.muted=true; soundBlocked=true; }
-      await video.play().catch(()=>{status.textContent='Click the video to start playback';});
+      if(soundWanted) { sound.muted=true; soundBlocked=true; }
+      await sound.play().catch(()=>{status.textContent='Click the video to start playback';});
     }
     updateSoundButton();
   }
   soundToggle.onclick=async()=>{
-    soundWanted=video.muted || soundBlocked;
+    soundWanted=soundElement().muted || soundBlocked;
     if(connected) command({type:'playback',...playback()});
-    video.muted=!soundWanted; soundBlocked=false;
-    if(soundWanted && video.srcObject) await playRemote();
+    soundElement().muted=!soundWanted; soundBlocked=false;
+    if(soundWanted && soundElement().srcObject) await playRemote();
     updateSoundButton();
   };
   function setToolbarOpen(open) {
@@ -450,15 +574,16 @@ body.spectator .controls, body.panel-open .controls { display: none; }
   };
   document.addEventListener('fullscreenchange',()=>{ fullscreen.textContent=document.fullscreenElement?'Exit fullscreen':'⛶ Fullscreen'; });
   video.addEventListener('playing', () => {
-    if(!video.srcObject || !connected) return;
+    if((!video.srcObject && !mp4Playback) || !connected) return;
     status.textContent='Video playing';
     retryVideo.textContent='Resync stream';
     retryVideo.title='Reconnect this viewer to clear buffered video and sound';
     retryVideo.hidden=false;
   });
   video.addEventListener('click', () => {
-    if(soundBlocked) { soundWanted=true; video.muted=false; soundBlocked=false; }
-    if(video.srcObject) playRemote();
+    if(soundBlocked) { soundWanted=true; soundElement().muted=false; soundBlocked=false; }
+    if(soundElement().srcObject) playRemote();
+    if(mp4Playback) video.play().catch(()=>{});
   });
   let channel = null, pc = null, ws = null, connected = false, inputs = null;
   let previousVideoStats = null, collectingStats = false, lastReport = 0;
@@ -545,6 +670,12 @@ body.spectator .controls, body.panel-open .controls { display: none; }
     status.textContent='Reconnecting stream…';
     command({type:'restart_stream'});
   };
+  videoMode.onchange=()=>{
+    videoModeNotice.hidden=true;
+    try { localStorage.setItem('chiaki.videoMode',videoMode.value); } catch {}
+    showModeSettings();
+    if(connected && consoleReady) retryVideo.onclick();
+  };
   toggle.onclick = () => {
     panel.hidden = !panel.hidden;
     document.body.classList.toggle('panel-open', !panel.hidden);
@@ -558,24 +689,49 @@ body.spectator .controls, body.panel-open .controls { display: none; }
     retryVideo.textContent='Retry video'; retryVideo.title='';
     previousChannel=null;
     previousVideoStats=null; lastReport=0;
+    autoBufferMs=15;
     hideControls(true);
     if(channel) { channel.close(); channel = null; }
     if(pc) { const old=pc; pc=null; old.close(); }
+    clearMp4();
+    passthroughAudio.pause();
+    passthroughAudio.srcObject=null;
+    mp4Mode=false;
     video.srcObject = null;
     state.buttons=state.lx=state.ly=state.rx=state.ry=state.l2=state.r2=0;
   }
+  function recoverPassthrough(reason) {
+    if(!wantsPassthrough() || !connected || !consoleReady) return false;
+    videoMode.value='transcoded';
+    showModeSettings();
+    try { localStorage.setItem('chiaki.videoMode','transcoded'); } catch {}
+    videoModeNotice.textContent=reason+' Switched to Transcoded.';
+    videoModeNotice.hidden=false;
+    retryVideo.onclick();
+    return true;
+  }
+
   async function startPeer() {
     closePeer();
+    const passthrough=wantsPassthrough();
+    const mp4=mp4Mode=passthrough && ['avc1.4d4028','avc1.42e01f','avc1.640028'].some(codec=>
+      window.MediaSource?.isTypeSupported('video/mp4; codecs="'+codec+'"'));
     const codecs = RTCRtpReceiver.getCapabilities('video')?.codecs || [];
     const h264 = codecs.filter(c => c.mimeType.toLowerCase()==='video/h264' && /packetization-mode=1/.test(c.sdpFmtpLine||''));
     const vp8 = codecs.filter(c => c.mimeType.toLowerCase()==='video/vp8');
     const hevc = codecs.filter(c => c.mimeType.toLowerCase()==='video/h265');
-    const videoCodecs=[...h264,...vp8,...hevc];
-    if(!videoCodecs.length) { status.textContent='No compatible WebRTC video codec is available in this browser'; return; }
+    const videoCodecs=passthrough ? h264 : [...h264,...vp8,...hevc];
+    if(!mp4 && !videoCodecs.length) {
+      if(passthrough && recoverPassthrough('This browser did not offer H.264 over WebRTC.')) return;
+      status.textContent='No compatible WebRTC video codec is available in this browser';
+      return;
+    }
     try {
       const peer = pc = new RTCPeerConnection({iceServers:[]});
-      const transceiver = peer.addTransceiver('video',{direction:'recvonly'});
-      if(transceiver.setCodecPreferences) transceiver.setCodecPreferences(videoCodecs);
+      if(!mp4) {
+        const transceiver = peer.addTransceiver('video',{direction:'recvonly'});
+        if(transceiver.setCodecPreferences) transceiver.setCodecPreferences(videoCodecs);
+      }
       const opus=(RTCRtpReceiver.getCapabilities('audio')?.codecs || []).filter(c=>c.mimeType.toLowerCase()==='audio/opus');
       audioAvailable=!!opus.length;
       if(audioAvailable) {
@@ -584,15 +740,16 @@ body.spectator .controls, body.panel-open .controls { display: none; }
       }
       updateSoundButton();
       const remoteStream=new MediaStream();
-      const input = channel = peer.createDataChannel('chiaki-input-v2',{ordered:false,maxRetransmits:0});
+      const input = channel = peer.createDataChannel('chiaki-input-v2',{ordered:true});
       peer.ontrack = e => {
         if(pc !== peer) return;
-        // These are hints. The receiver is free to buffer more under jitter.
-        try {
-          if('jitterBufferTarget' in e.receiver) e.receiver.jitterBufferTarget=0;
-          else if('playoutDelayHint' in e.receiver) e.receiver.playoutDelayHint=0;
-        } catch {}
+        setReceiverBuffer(e.receiver);
         remoteStream.addTrack(e.track);
+        if(mp4) {
+          passthroughAudio.srcObject=remoteStream;
+          playRemote();
+          return;
+        }
         if(video.srcObject===remoteStream) return;
         video.srcObject=remoteStream;
         status.textContent='Waiting for video…';
@@ -607,6 +764,10 @@ body.spectator .controls, body.panel-open .controls { display: none; }
         if(pc===peer && video.paused) status.textContent='Connected · waiting for video';
       };
       input.onclose = () => { if(channel===input) state.buttons=state.lx=state.ly=state.rx=state.ry=state.l2=state.r2=0; };
+      if(passthrough) setTimeout(()=>{
+        if(pc===peer && (video.readyState<2 || !video.videoWidth))
+          recoverPassthrough('No passthrough video frame arrived within eight seconds.');
+      },8000);
       status.textContent='Negotiating video…';
       await peer.setLocalDescription(await peer.createOffer());
       if(peer.iceGatheringState !== 'complete') await new Promise(resolve => {
@@ -616,40 +777,54 @@ body.spectator .controls, body.panel-open .controls { display: none; }
         peer.addEventListener('signalingstatechange',done);
       });
       if(pc===peer && ws?.readyState===WebSocket.OPEN)
-        ws.send(JSON.stringify({type:'offer',sdp:peer.localDescription.sdp}));
+        ws.send(JSON.stringify({type:'offer',sdp:peer.localDescription.sdp,passthrough,mp4Video:mp4}));
     } catch(e) { status.textContent='Could not start stream'; console.error(e); }
   }
+  let consoleReady=false;
   function connectBrowser() {
     retry.hidden=true;
     const socket = ws = new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host+'/ws');
+    socket.binaryType='arraybuffer';
     socket.onopen = () => socket.send(JSON.stringify({type:'hello',name:pendingName,...playback()}));
     socket.onmessage = async event => {
       if(ws!==socket) return;
+      if(event.data instanceof ArrayBuffer) { if(mp4Mode) receiveMp4(event.data); return; }
       let msg; try { msg=JSON.parse(event.data); } catch { return; }
       if(msg.type==='join_error') {
         connected=false; setToolbarOpen(false); showJoin(msg.message || 'Choose another name.');
       } else if(msg.type==='ready') {
+        consoleReady=true;
         finishJoin(msg.name); retryVideo.hidden=true; command({type:'app_list'}); await startPeer();
       } else if(msg.type==='answer') {
         try { if(pc) await pc.setRemoteDescription({type:msg.descriptionType,sdp:msg.sdp}); }
-        catch(e) { status.textContent='WebRTC negotiation failed'; console.error(e); }
+        catch(e) {
+          if(!recoverPassthrough('The browser could not negotiate passthrough video.'))
+            status.textContent='WebRTC negotiation failed';
+          console.error(e);
+        }
       } else if(msg.type==='status') {
+        consoleReady=false;
         finishJoin(msg.name); retryVideo.hidden=true; closePeer(); status.textContent=msg.message || 'No console session connected';
         command({type:'app_list'});
       } else if(msg.type==='control_state') {
         updateControl(msg.hasControl, msg.hasOwner, msg.viewers, msg.generation, msg.ownerName || '');
+      } else if(msg.type==='mp4_init') {
+        if(mp4Mode && wantsPassthrough()) initMp4(msg.codec);
       } else if(msg.type==='quality_level') {
-        qualityStatus.textContent=msg.height ?
+        qualityStatus.textContent=msg.passthrough ? 'H.264 passthrough · Original PlayStation video · audio '+msg.audioKbps+' kbps' : msg.height ?
           msg.height+'p ('+(msg.autoHeight?'Auto':'Fixed')+') · max '+msg.fps+' fps ('+(msg.autoFps?'Auto':'Fixed')+') · audio '+msg.audioKbps+' kbps ('+(msg.autoAudio?'Auto':'Fixed')+')' :
           'Waiting for console video';
         const targetRate=msg.videoKbps >= 1000 ? (msg.videoKbps/1000).toLocaleString(undefined,{maximumFractionDigits:2})+' Mbps' : msg.videoKbps+' kbps';
         videoTarget.textContent=msg.videoKbps ? 'Target video bitrate: '+targetRate+' ('+(msg.autoVideo?'Auto':'Fixed')+')' : '';
       } else if(msg.type==='encoder') {
-        hostStats.textContent=msg.name+' · Host processing '+msg.ms+' ms';
+        hostStats.textContent=msg.name+' · Host processing '+msg.ms+' ms'+
+          (msg.consoleFramesLost ? ' · Console frames lost '+msg.consoleFramesLost : '');
       } else if(msg.type==='app_state') {
         appState=msg; renderAppState();
       } else if(msg.type==='stream_error') {
-        closePeer(); status.textContent=msg.message || 'Video connection failed'; retryVideo.hidden=false;
+        if(!recoverPassthrough(msg.message || 'Could not start passthrough video.')) {
+          closePeer(); status.textContent=msg.message || 'Video connection failed'; retryVideo.hidden=false;
+        }
       } else if(msg.type==='app_result') message.textContent=msg.message;
       else if(msg.type==='error') {
         status.textContent=msg.message || 'Connection error'; message.textContent=status.textContent;
@@ -658,7 +833,7 @@ body.spectator .controls, body.panel-open .controls { display: none; }
     socket.onclose=()=>{
       if(ws!==socket) return;
       const wasJoined=connected;
-      connected=false; closePeer(); updateControl(false,false,0,0); ownerBadge.hidden=true; retryVideo.hidden=true;
+      consoleReady=false; connected=false; closePeer(); updateControl(false,false,0,0); ownerBadge.hidden=true; retryVideo.hidden=true;
       if(!wasJoined) { setToolbarOpen(false); showJoin('Could not join the sharing server. Try again.'); return; }
       retry.hidden=false; setToolbarOpen(true);
       if(!message.textContent) message.textContent='Sharing server disconnected. Reconnect to watch again.';
@@ -668,19 +843,22 @@ body.spectator .controls, body.panel-open .controls { display: none; }
   }
   retry.onclick=()=>{ pendingName=joinedName; message.textContent=''; status.textContent='Connecting…'; connectBrowser(); };
   inputs=ChiakiInput.create(()=>hasControl && toolbar.hidden && !document.hidden && document.hasFocus());
-  // One complete state per datagram. New input never queues behind a lost
-  // packet. Repeat changes briefly, then refresh held controls at 10 Hz.
+  // Send ordered controller states so short button edges reach the host in order.
+  // Limit analog updates and refresh held controls at 20 Hz.
   let sequence=0, lastSent=-Infinity, lastChange=-Infinity, previous=null, previousChannel=null, previousEpoch=-1;
   const send=(g=ChiakiInput.empty())=>{
-    if(!hasControl || !channel || channel.readyState!=='open' || channel.bufferedAmount>80) return;
+    if(!hasControl || !channel || channel.readyState!=='open') return;
     const next=[state.buttons|g.buttons,state.lx||g.lx,state.ly||g.ly,state.rx||g.rx,state.ry||g.ry,
       Math.max(state.l2,g.l2),Math.max(state.r2,g.r2)];
     const now=performance.now();
     const changed=previousChannel!==channel || previousEpoch!==generation || !previous ||
       next.some((v,i)=>v!==previous[i]);
+    const digitalChanged=!previous || previousChannel!==channel || previousEpoch!==generation ||
+      next[0]!==previous[0] || next[5]!==previous[5] || next[6]!==previous[6];
+    if(!digitalChanged && (channel.bufferedAmount>80 || (changed && now-lastSent<12))) return;
     if(!changed) {
       const age=now-lastChange;
-      const interval=age<42 ? 16 : age<100 ? 45 : next.some(Boolean) ? 100 : 850;
+      const interval=age<50 ? 16 : next.some(Boolean) || age<100 ? 50 : 850;
       if(now-lastSent<interval) return;
     }
     const packet=new DataView(new ArrayBuffer(20));
@@ -732,7 +910,7 @@ body.spectator .controls, body.panel-open .controls { display: none; }
       if(!videoStats || typeof videoStats.framesDecoded!=='number') return;
       const current={id:videoStats.id,time:videoStats.timestamp,frames:videoStats.framesDecoded,
         bytes:(videoStats.bytesReceived||0)+audioBytes,delay:videoStats.jitterBufferDelay||0,
-        emitted:videoStats.jitterBufferEmittedCount||0,received:videoStats.packetsReceived||0,lost:videoStats.packetsLost||0};
+        decode:videoStats.totalDecodeTime||0,emitted:videoStats.jitterBufferEmittedCount||0,received:videoStats.packetsReceived||0,lost:videoStats.packetsLost||0};
       const old=previousVideoStats;
       if(!old || old.id!==current.id || current.time<=old.time) { previousVideoStats=current; return; }
       const fps=Math.max(0,(current.frames-old.frames)*1000/(current.time-old.time));
@@ -743,29 +921,58 @@ body.spectator .controls, body.panel-open .controls { display: none; }
       previousVideoStats=current;
       const buffer=Math.max(0,current.delay-old.delay)/Math.max(1,current.emitted-old.emitted);
       const kbps=Math.max(0,Math.round(8*(current.bytes-old.bytes)/(current.time-old.time)));
+      const decoded=current.frames-old.frames;
+      const decodeMs=decoded>0 && typeof videoStats.totalDecodeTime==='number' ? 1000*Math.max(0,current.decode-old.decode)/decoded : null;
+      const jitter=videoStats.jitter||0;
+      if(playbackBuffer.value==='auto') {
+        const wanted=Math.round(Math.min(90,15+2500*Math.max(0,jitter-.01)+(loss>.02 ? 15 : 0))/5)*5;
+        const next=Math.max(wanted,autoBufferMs-5);
+        if(next!==autoBufferMs) {
+          autoBufferMs=next;
+          peer.getReceivers().forEach(setReceiverBuffer);
+        }
+      }
       streamStats.textContent=[video.videoHeight+'p',Math.round(fps)+' fps',kbps+' kbps',
-        rtt ? 'RTT '+Math.round(1000*rtt)+' ms' : '',current.emitted ? 'Buffer '+Math.round(buffer*1000)+' ms' : '',
-        (loss*100).toFixed(1)+'% loss'].filter(Boolean).join(' · ');
+        rtt ? 'RTT '+Math.round(1000*rtt)+' ms' : '',current.emitted>old.emitted ? 'Buffer '+Math.round(buffer*1000)+' ms' : '',
+        decodeMs!==null ? 'Decode '+Math.round(decodeMs)+' ms/frame' : '',
+        (loss*100).toFixed(1)+'% loss',
+        videoStats.freezeCount ? videoStats.freezeCount+' freezes' : ''].filter(Boolean).join(' · ');
       const round=n=>Math.round(n*1000)/1000;
-      command({type:'quality',kbps,fps:Math.min(240,round(fps)),loss:round(loss),jitter:round(videoStats.jitter||0),
+      command({type:'quality',kbps,fps:Math.min(240,round(fps)),loss:round(loss),jitter:round(jitter),
         rtt:round(rtt),buffer:round(buffer)});
     } catch {} finally { collectingStats=false; }
   },500);
   document.querySelectorAll('button[data-bit]').forEach(button=>{
     const bit=Number(button.dataset.bit);
-    const down=e=>{e.preventDefault();state.buttons|=bit;button.setPointerCapture?.(e.pointerId);};
-    const up=e=>{e.preventDefault();state.buttons&=~bit;};
+    const pointers=new Set();
+    resetTouchButtons.push(()=>{pointers.clear();button.classList.remove('pressed');});
+    const down=e=>{e.preventDefault();pointers.add(e.pointerId);button.classList.add('pressed');state.buttons|=bit;button.setPointerCapture?.(e.pointerId);};
+    const up=e=>{e.preventDefault();pointers.delete(e.pointerId);if(!pointers.size){button.classList.remove('pressed');state.buttons&=~bit;}};
     button.addEventListener('pointerdown',down);button.addEventListener('pointerup',up);button.addEventListener('pointercancel',up);button.addEventListener('lostpointercapture',up);
   });
   document.querySelectorAll('button[data-trigger]').forEach(button=>{
     const key=button.dataset.trigger;
-    const down=e=>{e.preventDefault();state[key]=255;button.setPointerCapture?.(e.pointerId);};
-    const up=e=>{e.preventDefault();state[key]=0;};
+    const pointers=new Set();
+    resetTouchButtons.push(()=>{pointers.clear();button.classList.remove('pressed');});
+    const down=e=>{e.preventDefault();pointers.add(e.pointerId);button.classList.add('pressed');state[key]=255;button.setPointerCapture?.(e.pointerId);};
+    const up=e=>{e.preventDefault();pointers.delete(e.pointerId);if(!pointers.size){button.classList.remove('pressed');state[key]=0;}};
     button.addEventListener('pointerdown',down);button.addEventListener('pointerup',up);button.addEventListener('pointercancel',up);button.addEventListener('lostpointercapture',up);
   });
   document.querySelectorAll('.stick').forEach(stick=>{
     const side=stick.dataset.stick, knob=stick.querySelector('.knob');let pointer=null;
-    const move=e=>{if(pointer!==e.pointerId)return;e.preventDefault();const r=stick.getBoundingClientRect(),dx=(e.clientX-(r.left+r.width/2))/(r.width*.34),dy=(e.clientY-(r.top+r.height/2))/(r.height*.34),mag=Math.min(1,Math.hypot(dx,dy)),x=Math.max(-1,Math.min(1,dx)),y=Math.max(-1,Math.min(1,dy));knob.style.transform=`translate(${x*mag*75}%,${y*mag*75}%)`;state[side==='left'?'lx':'rx']=Math.round(x*mag*32767);state[side==='left'?'ly':'ry']=Math.round(y*mag*32767);};
+    const move=e=>{
+      if(pointer!==e.pointerId)return;
+      e.preventDefault();
+      const r=stick.getBoundingClientRect();
+      const dx=(e.clientX-(r.left+r.width/2))/(r.width*.34);
+      const dy=(e.clientY-(r.top+r.height/2))/(r.height*.34);
+      const divisor=Math.max(1,Math.hypot(dx,dy));
+      const x=dx/divisor, y=dy/divisor;
+      knob.style.transform=`translate(${x*75}%,${y*75}%)`;
+      state[side==='left'?'lx':'rx']=Math.round(x*32767);
+      state[side==='left'?'ly':'ry']=Math.round(y*32767);
+      pollControls();
+    };
     const end=e=>{if(pointer!==e.pointerId)return;pointer=null;knob.style.transform='';state[side==='left'?'lx':'rx']=0;state[side==='left'?'ly':'ry']=0;};
     stick.addEventListener('pointerdown',e=>{e.preventDefault();pointer=e.pointerId;stick.setPointerCapture(e.pointerId);move(e);});stick.addEventListener('pointermove',move);stick.addEventListener('pointerup',end);stick.addEventListener('pointercancel',end);stick.addEventListener('lostpointercapture',end);
   });

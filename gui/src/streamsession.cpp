@@ -412,19 +412,15 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	memset(led_color, 0, sizeof(led_color));
 	packet_loss_max = connect_info.packet_loss_max;
 	ChiakiErrorCode err;
-	// Choose the wire codec before opening the decoder so both agree.
+	// Match the decoder or browser transport to the console wire codec.
 	ChiakiCodec video_codec = chiaki_target_is_ps5(connect_info.target) ? connect_info.video_profile.codec : CHIAKI_CODEC_H264;
+#if CHIAKI_ENABLE_LAN_SHARE
+	video_codec = CHIAKI_CODEC_H264;
+#else
 #if CHIAKI_LIB_ENABLE_PI_DECODER
 	if(connect_info.decoder == Decoder::Pi && video_codec != CHIAKI_CODEC_H264)
 	{
 		CHIAKI_LOGW(GetChiakiLog(), "A codec other than H264 was requested for Pi Decoder. Falling back to it.");
-		video_codec = CHIAKI_CODEC_H264;
-	}
-#endif
-#if CHIAKI_ENABLE_LAN_SHARE
-	if(LanShareServer::Instance() && video_codec != CHIAKI_CODEC_H264)
-	{
-		CHIAKI_LOGI(GetChiakiLog(), "Using H264 for browser-compatible LAN sharing");
 		video_codec = CHIAKI_CODEC_H264;
 	}
 #endif
@@ -457,6 +453,7 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 		ffmpeg_decoder->log = GetChiakiLog();
 #if CHIAKI_LIB_ENABLE_PI_DECODER
 	}
+#endif
 #endif
 	audio_volume = connect_info.audio_volume;
 	start_mic_unmuted = connect_info.start_mic_unmuted;
@@ -599,19 +596,15 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	else
 		enable_steamdeck_haptics = false;
 #endif
-#if CHIAKI_LIB_ENABLE_PI_DECODER
+#if CHIAKI_ENABLE_LAN_SHARE
+	chiaki_session_set_video_sample_cb(&session, LanShareVideoSampleCallback, this);
+#elif CHIAKI_LIB_ENABLE_PI_DECODER
 	if(pi_decoder)
 		chiaki_session_set_video_sample_cb(&session, chiaki_pi_decoder_video_sample_cb, pi_decoder);
 	else
-	{
-#endif
-#if CHIAKI_ENABLE_LAN_SHARE
-		chiaki_session_set_video_sample_cb(&session, LanShareVideoSampleCallback, this);
-#else
 		chiaki_session_set_video_sample_cb(&session, chiaki_ffmpeg_decoder_video_sample_cb, ffmpeg_decoder);
-#endif
-#if CHIAKI_LIB_ENABLE_PI_DECODER
-	}
+#else
+	chiaki_session_set_video_sample_cb(&session, chiaki_ffmpeg_decoder_video_sample_cb, ffmpeg_decoder);
 #endif
 
 	chiaki_session_set_event_cb(&session, EventCb, this);
@@ -865,11 +858,12 @@ void StreamSession::Start()
 			connect(lan_share_server, &LanShareServer::ControllerInput, this,
 		        [this](quint32 buttons, int leftX, int leftY, int rightX, int rightY, int l2, int r2) {
 			        SetLanShareControllerState(buttons, leftX, leftY, rightX, rightY, l2, r2);
-		        }, Qt::QueuedConnection);
+		        });
 			connect(lan_share_server, &LanShareServer::VideoKeyframeRequested, this, [this] {
 				if(connected && session_started)
 					chiaki_session_request_idr(&session);
 			}, Qt::QueuedConnection);
+
 		}
 	}
 	if(lan_share_server)
@@ -904,6 +898,16 @@ QString StreamSession::LanShareUrl() const
 	return QString();
 #endif
 }
+
+bool StreamSession::IsBrowserOnly() const
+{
+#if CHIAKI_ENABLE_LAN_SHARE
+	return true;
+#else
+	return false;
+#endif
+}
+
 
 void StreamSession::GoToBed()
 {
@@ -1404,6 +1408,11 @@ void StreamSession::DpadSendFeedbackState()
 
 void StreamSession::SendFeedbackState()
 {
+#if CHIAKI_ENABLE_LAN_SHARE
+	chiaki_session_set_controller_state(&session, &lan_share_controller_state);
+	return;
+#endif
+
 	ChiakiControllerState state;
 	chiaki_controller_state_set_idle(&state);
 
@@ -1448,16 +1457,12 @@ void StreamSession::SendFeedbackState()
 }
 
 #if CHIAKI_ENABLE_LAN_SHARE
-bool StreamSession::LanShareVideoSampleCallback(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user)
+bool StreamSession::LanShareVideoSampleCallback(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool, void *user)
 {
 	auto *stream = static_cast<StreamSession *>(user);
 	if(stream->lan_share_server)
-		stream->lan_share_server->PublishVideoSample(buf, buf_size);
-#if CHIAKI_LIB_ENABLE_PI_DECODER
-	if(stream->pi_decoder)
-		return chiaki_pi_decoder_video_sample_cb(buf, buf_size, stream->pi_decoder);
-#endif
-	return chiaki_ffmpeg_decoder_video_sample_cb(buf, buf_size, frames_lost, frame_recovered, stream->ffmpeg_decoder);
+		stream->lan_share_server->PublishVideoSample(buf, buf_size, stream->lan_share_codec, frames_lost);
+	return true;
 }
 
 void StreamSession::SetLanShareControllerState(quint32 buttons, int left_x, int left_y, int right_x, int right_y, int l2, int r2)
@@ -1478,6 +1483,7 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 {
 #if CHIAKI_ENABLE_LAN_SHARE
 	if(lan_share_server) lan_share_server->SetAudioFormat(channels, rate);
+	return;
 #endif
 	StopAudioOutDrainThread();
 	allow_unmute = true;
@@ -2061,6 +2067,7 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 {
 #if CHIAKI_ENABLE_LAN_SHARE
 	if(lan_share_server) lan_share_server->PublishAudioPcm(og_buf, samples_count);
+	if(IsBrowserOnly()) return;
 #endif
 	if(!audio_out || !audio_volume)
 		return;

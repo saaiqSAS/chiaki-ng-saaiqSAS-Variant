@@ -959,12 +959,13 @@ void QmlBackend::psnSessionStart()
 
 void QmlBackend::startSession(bool emit_session_changed)
 {
-    if (window)
-        window->armVerbosePlaceboQuietWindow();
-
-    applyStartupWindowSizing();
-    if (emit_session_changed)
-        prepareStartupPresentation(true);
+    if (!session->IsBrowserOnly()) {
+        if (window)
+            window->armVerbosePlaceboQuietWindow();
+        applyStartupWindowSizing();
+        if (emit_session_changed)
+            prepareStartupPresentation(true);
+    }
 
     try {
         session->Start();
@@ -1000,6 +1001,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
     }
 
     session_info = connect_info;
+#if !CHIAKI_ENABLE_LAN_SHARE
     window->setStreamMaxFPS(connect_info.video_profile.max_fps);
     disable_zero_copy = !settings->GetUseZeroCopy();
     {
@@ -1143,6 +1145,8 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             qCInfo(chiakiGui) << "Falling back to software decoder";
     }
 
+#endif
+
     try {
         session = new StreamSession(session_info, this);
     } catch (const Exception &e) {
@@ -1150,6 +1154,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         return;
     }
 
+#if !CHIAKI_ENABLE_LAN_SHARE
     connect(session, &StreamSession::FfmpegFrameAvailable, frame_thread->parent(), [this, use_opengl_renderer]() {
         ChiakiFfmpegDecoder *decoder = session->GetFfmpegDecoder();
         if (!decoder) {
@@ -1188,6 +1193,8 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             target_window->presentFrame(frame, frames_lost, delivery_us);
         });
     });
+
+#endif
 
     StreamSession *session_for_connections = session;
     connect(session, &StreamSession::SessionQuit, this, [this, session_for_connections](ChiakiQuitReason reason, const QString &reason_str) {

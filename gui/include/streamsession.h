@@ -163,6 +163,7 @@ class StreamSession : public QObject
 	Q_PROPERTY(bool cantDisplay READ GetCantDisplay NOTIFY CantDisplayChanged)
 	Q_PROPERTY(int framesLost READ GetFramesLost NOTIFY FramesLostChanged)
 	Q_PROPERTY(QString lanShareUrl READ LanShareUrl NOTIFY LanShareUrlChanged)
+	Q_PROPERTY(bool browserOnly READ IsBrowserOnly CONSTANT)
 
 	private:
 		SessionLog log;
@@ -364,6 +365,7 @@ class StreamSession : public QObject
 		quint64 DecoderFlushGeneration() const { return decoder_flush_generation.loadRelaxed(); }
 		int GetFramesLost()		{ return frames_lost; }
 		QString LanShareUrl() const;
+		bool IsBrowserOnly() const;
 		bool GetMuted()	{ return muted; }
 		void SetMuted(bool enable)	{ if (enable != muted) ToggleMute(); }
 		void SetAudioVolume(int volume) { audio_volume = volume; }

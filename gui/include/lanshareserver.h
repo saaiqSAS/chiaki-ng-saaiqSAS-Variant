@@ -20,8 +20,10 @@
 #include <chiaki/common.h>
 #include <rtc/rtc.h>
 #include <atomic>
+#include <deque>
 
 class LanAudioEncoder;
+class LanMp4Video;
 class LanShareServer : public QObject
 {
 	Q_OBJECT
@@ -34,6 +36,7 @@ public:
 	void SetSessionActive(bool active, ChiakiCodec streamCodec = CHIAKI_CODEC_H264);
 	QString Url() const { return url; }
 	void PublishVideoSample(const uint8_t *data, size_t size);
+	void PublishVideoSample(const uint8_t *data, size_t size, ChiakiCodec sourceCodec, int framesLost);
 	void SetAudioFormat(unsigned int channels, unsigned int rate);
 	void PublishAudioPcm(const int16_t *pcm, size_t frames);
 	void SendAppMessage(const QJsonObject &message, int ws = -1);
@@ -49,6 +52,12 @@ private:
 	{
 		int height = 0, fps = 0, audioQuality = 0, videoQuality = 0; // 0 means Auto.
 	};
+	struct InputState
+	{
+		quint32 buttons = 0;
+		int lx = 0, ly = 0, rx = 0, ry = 0, l2 = 0, r2 = 0;
+		qint64 receivedMs = 0;
+	};
 	struct Viewer
 	{
 		QString name;
@@ -57,6 +66,11 @@ private:
 		int audioTrack = -1;
 		int channel = -1;
 		bool vp8 = false;
+		QByteArray passthroughFormat;
+		bool passthroughBlocked = false;
+		bool mp4 = false;
+		quint64 offerGeneration = 0;
+		bool waitingForSource = false;
 		bool needsKeyframe = true;
 		qint64 lastInputMs = 0;
 		quint32 lastSequence = 0;
@@ -99,18 +113,25 @@ private:
 	void OnVideoEncoderFailed(bool vp8);
 	void PublishEncodedAudio(int quality, const uint8_t *data, size_t size, uint32_t timestamp);
 	static bool ValidPlayback(const Playback &playback);
+	static int ResolveVideoProfile(const Playback &playback, int autoLevel);
 	void ReadPlaybackLocked(Viewer &viewer, const QJsonObject &message);
 	void SendPlaybackLocked(int ws, const Viewer &viewer);
 	void UpdateQualityLocked();
 	void HandleQualityLocked(int ws, const QJsonObject &message);
 	void RequestVideoKeyframe();
-	void CreateViewerPeer(int ws, const QString &sdp);
+	void CreateViewerPeer(int ws, const QString &sdp, bool passthrough, bool mp4, bool waitForSource = true);
+	void PublishMp4Locked(const uint8_t *data, size_t size, uint32_t timestamp, bool idr, bool reset);
+	void PublishPassthrough(const uint8_t *data, size_t size, uint32_t timestamp,
+		const LanVideoAdaptive::SampleInfo &info, bool framesLost);
 	int ViewerForPeerLocked(int pc) const;
 	int ViewerForTrackLocked(int track) const;
 	int ViewerForChannelLocked(int channel) const;
 	void SendSignalLocked(int ws, const QJsonObject &message);
 	void BroadcastControlStateLocked();
 	void ReleaseControlLocked();
+	void QueueControllerInputLocked(InputState input);
+	void ClearControllerInputLocked();
+	void DeliverControllerInput();
 
 	QTcpServer httpServer;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0) && !defined(QT_NO_SSL)
@@ -132,7 +153,12 @@ private:
 	QElapsedTimer videoClock;
 	QTimer keyframeTimer;
 	LanVideoAdaptive::LayerMask activeLayers;
+	QByteArray sourceSps, sourcePps, sourceH264Profile;
+	std::unique_ptr<LanMp4Video> mp4Video;
 	qint64 controlGeneration = 0;
+	std::deque<InputState> pendingInput;
+	bool inputDeliveryScheduled = false;
+	std::atomic<quint64> consoleFramesLost{0};
 	static std::atomic<LanShareServer *> instance;
 };
 #endif

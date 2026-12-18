@@ -5181,11 +5181,21 @@ renderer_backend_ready:
     backend = new QmlBackend(settings, this);
     stats_overlay_widget = new StatsOverlayWidget(this, backend);
     connect(backend, &QmlBackend::sessionChanged, this, [this, exit_app_on_stream_exit](StreamSession *s) {
-        const bool preserve_startup_warmup = s && startup_warmup_preserve_next_session_change;
+        const bool was_relay = session && !stream_session_active.loadAcquire();
+        const bool relay = s && s->IsBrowserOnly();
+        const bool desktop_playback = s && !relay;
+        const bool preserve_startup_warmup = desktop_playback && startup_warmup_preserve_next_session_change;
         startup_warmup_preserve_next_session_change = false;
         session = s;
-        stream_session_active.storeRelease(s ? 1 : 0);
+        stream_session_active.storeRelease(desktop_playback ? 1 : 0);
         startup_video_visible_generation.fetchAndAddRelaxed(1);
+        if (relay || (!s && was_relay)) {
+            // Browser sessions keep the ordinary desktop window and input path.
+            if (s && exit_app_on_stream_exit)
+                connect(s, &StreamSession::SessionQuit, qGuiApp, &QGuiApplication::quit);
+            requestOverlayUpdate();
+            return;
+        }
         stream_backgrounded = false;
         grab_input = 0;
         if (session)
@@ -7690,6 +7700,9 @@ bool QmlMainWindow::handleShortcut(QKeyEvent *event)
     if (!event->modifiers().testFlag(Qt::ControlModifier))
         return false;
 
+    if (session && session->IsBrowserOnly() && event->key() != Qt::Key_Q)
+        return false;
+
     switch (event->key()) {
     case Qt::Key_H:
         if (session && !event->isAutoRepeat())
@@ -7732,13 +7745,14 @@ bool QmlMainWindow::nvidiaCard() const
 
 bool QmlMainWindow::event(QEvent *event)
 {
+    const bool send_to_gameplay = session && !session->IsBrowserOnly() && !grab_input;
     switch (event->type()) {
     case QEvent::MouseMove:
     case QEvent::MouseButtonPress:
     case QEvent::MouseButtonRelease:
         if (static_cast<QMouseEvent*>(event)->source() != Qt::MouseEventNotSynthesized)
             return true;
-        if (session && !grab_input) {
+        if (send_to_gameplay) {
             if (event->type() == QEvent::MouseMove)
                 session->HandleMouseMoveEvent(static_cast<QMouseEvent*>(event), width(), height());
             else if (event->type() == QEvent::MouseButtonPress)
@@ -7750,9 +7764,9 @@ bool QmlMainWindow::event(QEvent *event)
         QGuiApplication::sendEvent(quick_window, event);
         break;
     case QEvent::MouseButtonDblClick:
-        if(!settings->GetFullscreenDoubleClickEnabled())
-            break;
-        if (session && !grab_input) {
+        if (!send_to_gameplay) {
+            QGuiApplication::sendEvent(quick_window, event);
+        } else if (settings->GetFullscreenDoubleClickEnabled()) {
             if (windowState() != Qt::WindowFullScreen)
                 fullscreenTime();
             else
@@ -7763,7 +7777,7 @@ bool QmlMainWindow::event(QEvent *event)
         if (handleShortcut(static_cast<QKeyEvent*>(event)))
             return true;
     case QEvent::KeyRelease:
-        if (session && !grab_input) {
+        if (send_to_gameplay) {
             QKeyEvent *e = static_cast<QKeyEvent*>(event);
             if (!e->spontaneous()) {
                 QGuiApplication::sendEvent(quick_window, event);
@@ -7778,7 +7792,7 @@ bool QmlMainWindow::event(QEvent *event)
     case QEvent::TouchBegin:
     case QEvent::TouchUpdate:
     case QEvent::TouchEnd:
-        if (session && !grab_input) {
+        if (send_to_gameplay) {
             session->HandleTouchEvent(static_cast<QTouchEvent*>(event), width(), height());
             return true;
         }

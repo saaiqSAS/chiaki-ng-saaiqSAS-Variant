@@ -41,9 +41,10 @@ The displayed address is the one to use. Usually it looks like `http://192.168.1
 - **Gamepad:** Connect the controller to the **browser device**, open the page, and press a controller button. Browser gamepads on a LAN address generally need HTTPS; see [Enable HTTPS for browser gamepads](#enable-https-for-browser-gamepads).
 - **Session actions:** Open **☰ → Chiaki controls** to view paired consoles and connect or disconnect. The viewer holding control can use these actions.
 - **Stream quality:** Open **☰ → Stream quality** in the browser. Each viewer can choose and save their own settings.
-- **Back to Chiaki home:** In the desktop stream menu, select **Chiaki Home**, or press **Ctrl+H**. Remote Play and browser sharing keep running. Select **Resume gameplay** to return to the same session.
+- **Play in your browser:** Chiaki stays on the console list and shows when the PlayStation connects. Open the browser link to play, or select **Disconnect** in the desktop app to end the session.
+- **Video passthrough:** In the browser menu, set **Video mode** to **Passthrough** to use the console’s original H.264 video. Each browser can switch back to **Transcoded** for per-viewer video settings or if its H.264 support does not match the console stream.
 
-### Tune the stream in v1.3.0
+### Tune the stream
 
 | Setting | Options |
 | --- | --- |
@@ -51,12 +52,15 @@ The displayed address is the one to use. Usually it looks like `http://192.168.1
 | Maximum frame rate | Auto, 20, 25, 28, 30, 35, 40, 50, 60 fps |
 | Video quality | Auto, Low, Standard, High, Ultra |
 | Audio quality | Auto, Low (24 kbps), Medium (40 kbps), High (80 kbps) |
+| Playback buffer | Auto, Fast, Smooth |
 
 Fixed settings stay selected under poor network conditions. Settings on Auto can adjust independently for each viewer. Auto video starts at up to 720p and 30 fps. For a predictable lower-bandwidth starting point, try 540p, 30 fps, and Medium audio.
 
 Higher values need more bandwidth and processing power. A frame rate cap depends on how many frames the PlayStation sends and the host can encode. For genuine 1080p or 60 fps, also choose a matching Remote Play source profile in Chiaki. A smaller source is scaled to the selected browser resolution.
 
 For a sharper picture at the same resolution, raise **Video quality**. At 1080p and 30 fps, Standard targets 3.5 Mbps, High targets 7 Mbps, and Ultra targets 10.5 Mbps per viewer. At a 60 fps cap, those targets double. The menu shows the target alongside measured playback stats.
+
+If playback pauses and jumps even at a low resolution, try **Playback buffer → Smooth** on a browser that supports the WebRTC buffer setting. It absorbs short arrivals out of order at the cost of a little more viewing delay. **Console frames lost** indicates missing frames on the PlayStation-to-PC connection. The browser's packet loss statistic measures the PC-to-browser connection.
 
 ## Enable HTTPS for browser gamepads
 
